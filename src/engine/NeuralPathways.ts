@@ -82,6 +82,40 @@ function rightCortexWeight(p: THREE.Vector3): number {
 
 const smooth01 = (t: number) => t * t * (3 - 2 * t);
 
+/** Comet-tail length (sprites) and spacing along the tract (curve parameter units). */
+const TRAIL = 10;
+const TRAIL_STEP = 0.018;
+/** Synaptic-arrival burst pool. */
+const BURST_POOL = 6;
+const BURST_SPARKS = 16;
+const BURST_LIFE = 1.0;
+
+interface Burst {
+  ring: THREE.Sprite;
+  sparks: THREE.Sprite[];
+  velocities: THREE.Vector3[];
+  origin: THREE.Vector3;
+  age: number; // < 0 = idle
+}
+
+/** Soft luminous ring for the shockwave (offscreen canvas, no assets). */
+function createRingTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(size / 2, size / 2, size * 0.28, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(255,255,255,0)');
+  g.addColorStop(0.5, 'rgba(255,255,255,1)');
+  g.addColorStop(0.72, 'rgba(255,255,255,0.5)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class NeuralPathwaySystem {
   public readonly root = new THREE.Group();
   public readonly connectomeGroup = new THREE.Group();
@@ -110,6 +144,9 @@ export class NeuralPathwaySystem {
   }[] = [];
   private splitOffset = 0;
   private connectomeIntensity = 1;
+  private readonly burstGroup = new THREE.Group();
+  private readonly bursts: Burst[] = [];
+  private lastBurstStage = -1;
   private motionScale = 1;
 
   private primaryColor = new THREE.Color('#38bdf8');
@@ -132,6 +169,8 @@ export class NeuralPathwaySystem {
 
     this.buildAmbientConnectome();
     this.buildRegionBeacons();
+    this.buildBursts();
+    this.root.add(this.burstGroup);
 
     // Neurotransmitter & Synaptic Particle Field
     this.particleGeo = new THREE.BufferGeometry();
@@ -261,6 +300,76 @@ export class NeuralPathwaySystem {
     }
   }
 
+  private buildBursts(): void {
+    const ringTex = createRingTexture();
+    for (let b = 0; b < BURST_POOL; b++) {
+      const ring = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: ringTex, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false })
+      );
+      ring.visible = false;
+      this.burstGroup.add(ring);
+      const sparks: THREE.Sprite[] = [];
+      const velocities: THREE.Vector3[] = [];
+      for (let k = 0; k < BURST_SPARKS; k++) {
+        const sp = new THREE.Sprite(
+          new THREE.SpriteMaterial({ map: this.sparkTexture, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false })
+        );
+        sp.visible = false;
+        this.burstGroup.add(sp);
+        sparks.push(sp);
+        velocities.push(new THREE.Vector3());
+      }
+      this.bursts.push({ ring, sparks, velocities, origin: new THREE.Vector3(), age: -1 });
+    }
+  }
+
+  /** Synaptic arrival: an expanding shockwave ring and a spray of sparks at a region. */
+  private spawnBurst(origin: THREE.Vector3, color: THREE.Color): void {
+    const b = this.bursts.reduce((best, cur) => (cur.age < 0 ? cur : best.age < 0 ? best : cur.age > best.age ? cur : best));
+    b.age = 0;
+    b.origin.copy(origin);
+    const hot = color.clone().lerp(new THREE.Color('#ffffff'), 0.35);
+    (b.ring.material as THREE.SpriteMaterial).color.copy(hot);
+    b.ring.position.copy(origin);
+    b.ring.visible = true;
+    const sparks = this.motionScale < 1 ? 0 : BURST_SPARKS; // reduced motion: ring only
+    b.sparks.forEach((sp, k) => {
+      sp.visible = k < sparks;
+      (sp.material as THREE.SpriteMaterial).color.copy(hot);
+      // Random direction on the sphere, varied speed
+      const u = Math.random() * 2 - 1;
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(1 - u * u);
+      b.velocities[k].set(r * Math.cos(a), u, r * Math.sin(a)).multiplyScalar(0.35 + Math.random() * 0.45);
+      sp.position.copy(origin);
+    });
+  }
+
+  private updateBursts(dt: number): void {
+    for (const b of this.bursts) {
+      if (b.age < 0) continue;
+      b.age += dt;
+      const t = b.age / BURST_LIFE;
+      if (t >= 1) {
+        b.age = -1;
+        b.ring.visible = false;
+        b.sparks.forEach((sp) => (sp.visible = false));
+        continue;
+      }
+      const ease = 1 - Math.pow(1 - t, 3);
+      b.ring.scale.setScalar(0.12 + 0.95 * ease);
+      (b.ring.material as THREE.SpriteMaterial).opacity = 1.0 * (1 - t) * (1 - t);
+      // Sparks decelerate (drag) and fade
+      const travel = (1 - Math.exp(-b.age * 3.2)) / 3.2;
+      b.sparks.forEach((sp, k) => {
+        if (!sp.visible) return;
+        sp.position.copy(b.origin).addScaledVector(b.velocities[k], travel);
+        sp.scale.setScalar(0.09 * (1 - 0.5 * t));
+        (sp.material as THREE.SpriteMaterial).opacity = 0.95 * Math.pow(1 - t, 1.5);
+      });
+    }
+  }
+
   public getClickableMeshes(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
     for (const b of this.beacons.values()) {
@@ -298,6 +407,7 @@ export class NeuralPathwaySystem {
   }): void {
     this.clearActiveCircuit();
     this.clock.configure(config.stageTimesMs, config.stageRegions.length);
+    this.lastBurstStage = -1;
 
     this.primaryColor = new THREE.Color(config.color);
     this.secondaryColor = new THREE.Color(config.secondaryColor);
@@ -375,17 +485,18 @@ export class NeuralPathwaySystem {
         this.activeGroup.add(head);
 
         const trail: THREE.Sprite[] = [];
-        for (let tr = 0; tr < 4; tr++) {
+        // Comet tail: many small, closely spaced glows tapering in size and brightness
+        for (let tr = 0; tr < TRAIL; tr++) {
           const trMat = new THREE.SpriteMaterial({
             map: this.glowTexture,
             color: col.clone(),
             transparent: true,
-            opacity: 0.65 - tr * 0.14,
+            opacity: 0,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
           });
           const ts = new THREE.Sprite(trMat);
-          ts.scale.setScalar(0.18 - tr * 0.03);
+          ts.scale.setScalar(0.17 * (1 - (0.75 * tr) / TRAIL));
           this.activeGroup.add(ts);
           trail.push(ts);
         }
@@ -502,6 +613,23 @@ export class NeuralPathwaySystem {
     // 2. Staged pathway / emotion wave: stage lengths follow real conduction latencies
     const currentStage = cascade.stageIndex;
 
+    // Synaptic arrival burst when the cascade reaches a new stage's region
+    if (currentStage !== this.lastBurstStage) {
+      this.lastBurstStage = currentStage;
+      const rid = this.stageRegions[currentStage];
+      const beacon = rid ? this.beacons.get(rid) : undefined;
+      const reg = rid ? REGION_MAP.get(rid) : undefined;
+      if (beacon && reg && this.activeTracts.length > 0) {
+        const tint = this.primaryColor.clone().lerp(new THREE.Color(reg.color), 0.5);
+        for (let k = 0; k < beacon.coreMeshes.length; k++) {
+          const o = beacon.coreMeshes[k].position.clone();
+          o.x = beacon.baseX[k] + (beacon.shifts[k] ? this.splitOffset : 0);
+          this.spawnBurst(o, tint);
+        }
+      }
+    }
+    this.updateBursts(dt);
+
     for (const tract of this.activeTracts) {
       // Smooth wave prominence when the cascade reaches this tract's stage
       const stageDist = Math.abs(cascade.stagePos - (tract.stageIndex + 0.5));
@@ -520,13 +648,15 @@ export class NeuralPathwaySystem {
         (p.head.material as THREE.SpriteMaterial).opacity = 0.55 + 0.45 * prominence;
 
         for (let tr = 0; tr < p.trail.length; tr++) {
-          const tu = Math.max(0, u - (tr + 1) * 0.042);
+          const tuRaw = u - (tr + 1) * TRAIL_STEP;
+          const tu = Math.max(0, tuRaw);
           tract.curve.getPointAt(tu, pt);
           pt.x += this.splitOffset * (tract.wFrom + (tract.wTo - tract.wFrom) * smooth01(tu));
           p.trail[tr].position.copy(pt);
-          const fade = u < 0.04 ? u / 0.04 : 1.0;
+          // Tail segments not yet "born" (before the tract start) stay hidden instead of stacking up
+          const born = tuRaw < 0 ? 0 : 1;
           (p.trail[tr].material as THREE.SpriteMaterial).opacity =
-            (0.55 - tr * 0.12) * (0.45 + 0.55 * prominence) * fade;
+            0.55 * Math.pow(1 - tr / TRAIL, 1.4) * (0.45 + 0.55 * prominence) * born;
         }
       }
     }
