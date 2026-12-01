@@ -27,9 +27,10 @@ export const LOBE_COLORS = {
   occipital: new THREE.Color('#d8667c'),
 } as const;
 
-export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
-  // Dense tessellation so narrow sulci read as real grooves rather than soft dents
-  const geo = new THREE.SphereGeometry(1, 240, 180);
+export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heightSegments = 180): THREE.BufferGeometry {
+  // Dense tessellation so narrow sulci read as real grooves rather than soft dents.
+  // (A coarse copy of the same surface is used as an invisible ray-picking proxy.)
+  const geo = new THREE.SphereGeometry(1, widthSegments, heightSegments);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const count = pos.count;
   const colors = new Float32Array(count * 3);

@@ -4,6 +4,9 @@ import { CascadeClock, type CascadeState } from './CascadeClock';
 
 interface ActiveTractVisual {
   curve: THREE.CatmullRomCurve3;
+  /** Split-view shift weight at the start / end of the tract (1 = endpoint in right cortex). */
+  wFrom: number;
+  wTo: number;
   tube: THREE.Mesh;
   tubeMat: THREE.MeshBasicMaterial;
   stageIndex: number;
@@ -18,6 +21,9 @@ interface RegionBeacon {
   regionId: string;
   sprites: THREE.Sprite[];
   coreMeshes: THREE.Mesh[];
+  /** Base x of each beacon position and whether it rides along with the right hemisphere. */
+  baseX: number[];
+  shifts: boolean[];
   baseColor: THREE.Color;
 }
 
@@ -42,6 +48,39 @@ function createGlowTexture(innerRgba: string, midRgba: string): THREE.CanvasText
   return tex;
 }
 
+/** Shared uniform: how far the right hemisphere is currently pulled out in the split view. */
+const splitUniform = { value: 0 };
+
+/**
+ * Patch a line/tube material so vertices with an `aShift` weight follow the right hemisphere
+ * in the split view (GPU-side, so tracts stretch smoothly across the opening gap).
+ */
+function patchSplitMaterial(mat: THREE.Material): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSplit = splitUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aShift;\nuniform float uSplit;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.x += uSplit * aShift;');
+  };
+  mat.customProgramCacheKey = () => `split-${mat.type}`;
+}
+
+/** 1 when a tract endpoint sits in right-hemisphere cortex (moves with the split), else 0. */
+function rightCortexWeight(p: THREE.Vector3): number {
+  for (const r of BRAIN_REGIONS) {
+    if (r.category !== 'cortex') continue;
+    const xs = r.mirror ? [r.position[0], -r.position[0]] : [r.position[0]];
+    for (const x of xs) {
+      if (x <= 0.05) continue;
+      const d = Math.hypot(p.x - x, p.y - r.position[1], p.z - r.position[2]);
+      if (d < Math.max(0.3, r.radius * 0.9)) return 1;
+    }
+  }
+  return 0;
+}
+
+const smooth01 = (t: number) => t * t * (3 - 2 * t);
+
 export class NeuralPathwaySystem {
   public readonly root = new THREE.Group();
   public readonly connectomeGroup = new THREE.Group();
@@ -60,7 +99,15 @@ export class NeuralPathwaySystem {
   private activeTracts: ActiveTractVisual[] = [];
   private beacons = new Map<string, RegionBeacon>();
   private ambientFibers: THREE.Line[] = [];
-  private ambientPulses: { curve: THREE.CatmullRomCurve3; sprite: THREE.Sprite; speed: number; offset: number }[] = [];
+  private ambientPulses: {
+    curve: THREE.CatmullRomCurve3;
+    sprite: THREE.Sprite;
+    speed: number;
+    offset: number;
+    wFrom: number;
+    wTo: number;
+  }[] = [];
+  private splitOffset = 0;
 
   private primaryColor = new THREE.Color('#38bdf8');
   private secondaryColor = new THREE.Color('#e8c47a');
@@ -226,6 +273,12 @@ export class NeuralPathwaySystem {
       ]);
       const pts = curve.getPoints(32);
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      // Callosal / right-hemisphere fibre ends ride along with the split right hemisphere
+      const wFrom = from[0] > 0.3 ? 1 : 0;
+      const wTo = to[0] > 0.3 ? 1 : 0;
+      const shift = new Float32Array(pts.length);
+      for (let k = 0; k < pts.length; k++) shift[k] = wFrom + (wTo - wFrom) * smooth01(k / (pts.length - 1));
+      geo.setAttribute('aShift', new THREE.BufferAttribute(shift, 1));
       const mat = new THREE.LineBasicMaterial({
         color: idx % 3 === 0 ? 0x6ec3e8 : 0x94a9c9,
         transparent: true,
@@ -233,6 +286,7 @@ export class NeuralPathwaySystem {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
+      patchSplitMaterial(mat);
       const line = new THREE.Line(geo, mat);
       this.ambientFibers.push(line);
       this.connectomeGroup.add(line);
@@ -255,6 +309,8 @@ export class NeuralPathwaySystem {
           sprite,
           speed: 0.14 + (idx % 5) * 0.035,
           offset: (idx * 0.173) % 1,
+          wFrom,
+          wTo,
         });
       }
     });
@@ -275,6 +331,8 @@ export class NeuralPathwaySystem {
       const baseColor = new THREE.Color(region.color);
       const sprites: THREE.Sprite[] = [];
       const coreMeshes: THREE.Mesh[] = [];
+      const baseX: number[] = [];
+      const shifts: boolean[] = [];
 
       for (const p of positions) {
         // Volumetric halo sprite
@@ -303,12 +361,16 @@ export class NeuralPathwaySystem {
         mesh.userData.regionId = region.id;
         this.beaconsGroup.add(mesh);
         coreMeshes.push(mesh);
+        baseX.push(p[0]);
+        shifts.push(region.category === 'cortex' && p[0] > 0.05);
       }
 
       this.beacons.set(region.id, {
         regionId: region.id,
         sprites,
         coreMeshes,
+        baseX,
+        shifts,
         baseColor,
       });
     }
@@ -378,7 +440,18 @@ export class NeuralPathwaySystem {
         : p0.clone().add(p2).multiplyScalar(0.5);
 
       const curve = new THREE.CatmullRomCurve3([p0, p1, p2]);
-      const tubeGeo = new THREE.TubeGeometry(curve, 48, 0.0155, 10, false);
+      const tubularSegments = 48;
+      const radialSegments = 10;
+      const tubeGeo = new THREE.TubeGeometry(curve, tubularSegments, 0.0155, radialSegments, false);
+      const wFrom = rightCortexWeight(p0);
+      const wTo = rightCortexWeight(p2);
+      // TubeGeometry vertex order: (tubularSegments+1) rings of (radialSegments+1) vertices
+      const shift = new Float32Array((tubularSegments + 1) * (radialSegments + 1));
+      for (let i = 0; i <= tubularSegments; i++) {
+        const w = wFrom + (wTo - wFrom) * smooth01(i / tubularSegments);
+        shift.fill(w, i * (radialSegments + 1), (i + 1) * (radialSegments + 1));
+      }
+      tubeGeo.setAttribute('aShift', new THREE.BufferAttribute(shift, 1));
       const col = this.primaryColor
         .clone()
         .lerp(this.secondaryColor, tract.stageIndex / Math.max(1, this.maxStage));
@@ -390,6 +463,7 @@ export class NeuralPathwaySystem {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
+      patchSplitMaterial(tubeMat);
       const tube = new THREE.Mesh(tubeGeo, tubeMat);
       this.activeGroup.add(tube);
 
@@ -434,6 +508,8 @@ export class NeuralPathwaySystem {
 
       this.activeTracts.push({
         curve,
+        wFrom,
+        wTo,
         tube,
         tubeMat,
         stageIndex: tract.stageIndex,
@@ -483,6 +559,12 @@ export class NeuralPathwaySystem {
     this.activeTracts = [];
   }
 
+  /** Right-hemisphere pull-out distance in the split view (0 when closed). */
+  public setSplitOffset(dx: number): void {
+    this.splitOffset = dx;
+    splitUniform.value = dx;
+  }
+
   public seekStage(index: number): void {
     this.clock.seekStage(index);
   }
@@ -514,6 +596,7 @@ export class NeuralPathwaySystem {
     for (const ap of this.ambientPulses) {
       const u = (elapsed * ap.speed * 0.45 + ap.offset) % 1;
       ap.curve.getPointAt(u, pt);
+      pt.x += this.splitOffset * (ap.wFrom + (ap.wTo - ap.wFrom) * smooth01(u));
       ap.sprite.position.copy(pt);
     }
 
@@ -530,6 +613,7 @@ export class NeuralPathwaySystem {
       for (const p of tract.pulses) {
         const u = (this.simTime * 0.58 - tract.stageIndex * 0.22 + p.phaseOffset + 10) % 1;
         tract.curve.getPointAt(u, pt);
+        pt.x += this.splitOffset * (tract.wFrom + (tract.wTo - tract.wFrom) * smooth01(u));
         p.head.position.copy(pt);
         const headScale = 0.16 + 0.16 * prominence;
         p.head.scale.setScalar(headScale);
@@ -538,6 +622,7 @@ export class NeuralPathwaySystem {
         for (let tr = 0; tr < p.trail.length; tr++) {
           const tu = Math.max(0, u - (tr + 1) * 0.042);
           tract.curve.getPointAt(tu, pt);
+          pt.x += this.splitOffset * (tract.wFrom + (tract.wTo - tract.wFrom) * smooth01(tu));
           p.trail[tr].position.copy(pt);
           const fade = u < 0.04 ? u / 0.04 : 1.0;
           (p.trail[tr].material as THREE.SpriteMaterial).opacity =
@@ -581,6 +666,13 @@ export class NeuralPathwaySystem {
       }
 
       const activeTint = isActive && this.activeTracts.length > 0 ? this.primaryColor : beacon.baseColor;
+
+      // Right-cortex beacons travel with the split-open right hemisphere
+      for (let k = 0; k < beacon.baseX.length; k++) {
+        const x = beacon.baseX[k] + (beacon.shifts[k] ? this.splitOffset : 0);
+        beacon.sprites[k].position.x = x;
+        beacon.coreMeshes[k].position.x = x;
+      }
 
       for (const s of beacon.sprites) {
         const sm = s.material as THREE.SpriteMaterial;

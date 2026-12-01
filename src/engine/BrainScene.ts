@@ -105,6 +105,8 @@ export class BrainScene implements SceneController {
   private readonly rightHemi: THREE.Mesh;
   private readonly leftHemiRim: THREE.Mesh;
   private readonly rightHemiRim: THREE.Mesh;
+  /** Invisible low-res copies of the hemispheres used for ray-picking the cortical surface. */
+  private readonly pickProxies: THREE.Mesh[] = [];
   private readonly cerebellum: THREE.Mesh;
   private readonly brainstem: THREE.Mesh;
   private readonly subcortical: SubcorticalMeshes;
@@ -271,6 +273,18 @@ export class BrainScene implements SceneController {
     this.rightHemi = new THREE.Mesh(rightGeo, this.rightMat);
     this.leftHemi.renderOrder = 3;
     this.rightHemi.renderOrder = 3;
+
+    // ~1/10 the triangles of the render mesh: cheap enough to raycast on every hover
+    const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
+    for (const [hemi, side] of [
+      [this.leftHemi, -1],
+      [this.rightHemi, 1],
+    ] as const) {
+      const proxy = new THREE.Mesh(createHemisphereGeometry(side, 80, 60), proxyMat);
+      proxy.userData.surfaceProxy = true;
+      hemi.add(proxy); // inherits the split-view offset / rotation
+      this.pickProxies.push(proxy);
+    }
 
     // Subtle Fresnel glass-rim shell shader overlay so translucent cortex silhouette looks crystalline
     this.rimMat = new THREE.ShaderMaterial({
@@ -580,12 +594,37 @@ export class BrainScene implements SceneController {
     this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hits = this.raycaster.intersectObjects(this.getPickableObjects(), false);
-    if (hits.length > 0) {
-      const rid = hits[0].object.userData.regionId as string | undefined;
-      return rid ?? null;
+    const targets = this.getPickableObjects();
+    // In the opaque 외피 해부 view the cortex itself is the click target, and it hides the
+    // beacons buried beneath it; in see-through views the glass must not block them.
+    if (this.viewStyle === 'cortex') targets.push(...this.pickProxies);
+    const hits = this.raycaster.intersectObjects(targets, false);
+    if (hits.length === 0) return null;
+    const hit = hits[0];
+    if (hit.object.userData.surfaceProxy) {
+      return this.nearestCorticalRegion(hit.object.worldToLocal(hit.point.clone()));
     }
-    return null;
+    return (hit.object.userData.regionId as string | undefined) ?? null;
+  }
+
+  /** Cortical region closest to a point on the hemisphere surface (hemisphere-local space). */
+  private nearestCorticalRegion(p: THREE.Vector3): string | null {
+    let best: string | null = null;
+    let bestScore = Infinity;
+    for (const r of BRAIN_REGIONS) {
+      if (r.category !== 'cortex') continue;
+      const xs = r.mirror ? [r.position[0], -r.position[0]] : [r.position[0]];
+      for (const x of xs) {
+        if (Math.sign(x) !== Math.sign(p.x) && Math.abs(x) > 0.05) continue; // same hemisphere only
+        const d = Math.hypot(p.x - x, p.y - r.position[1], p.z - r.position[2]);
+        const score = d / r.radius;
+        if (d < r.radius * 1.9 && score < bestScore) {
+          bestScore = score;
+          best = r.id;
+        }
+      }
+    }
+    return best;
   }
 
   private handlePointerMove = (e: PointerEvent): void => {
@@ -936,7 +975,9 @@ export class BrainScene implements SceneController {
         continue;
       }
 
-      proj.set(region.position[0], region.position[1], region.position[2]);
+      // Right-hemisphere cortex labels follow the split-open right hemisphere
+      const splitShift = region.category === 'cortex' && region.position[0] > 0.05 ? this.rightHemi.position.x : 0;
+      proj.set(region.position[0] + splitShift, region.position[1], region.position[2]);
       proj.applyMatrix4(this.brainRoot.matrixWorld);
 
       toPoint.copy(proj).sub(this.camera.position);
@@ -1014,6 +1055,7 @@ export class BrainScene implements SceneController {
     const splitOffset = this.rightSplitProgress * 1.48;
     this.rightHemi.position.x = splitOffset;
     this.rightHemiRim.position.x = splitOffset;
+    this.pathways.setSplitOffset(splitOffset);
     this.rightHemi.rotation.y = this.rightSplitProgress * 0.16;
     this.rightHemiRim.rotation.y = this.rightSplitProgress * 0.16;
 
