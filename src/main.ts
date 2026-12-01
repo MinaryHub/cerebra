@@ -8,14 +8,15 @@ import {
   type EmotionProfile,
   type NeuralPathway,
 } from './data/neuroscience';
-import { BrainScene, type ViewStyle } from './engine/BrainScene';
+import { BrainScene, type SceneController, type ViewStyle } from './engine/BrainScene';
+import { FallbackScene } from './engine/FallbackScene';
 import { EEGOscilloscope } from './ui/eegCanvas';
 import { NeuralSoundscape } from './ui/ambientAudio';
 
 type AppMode = 'anatomy' | 'pathways' | 'emotions';
 
 class CerebraApp {
-  private readonly scene: BrainScene;
+  private readonly scene: SceneController;
   private readonly eeg = new EEGOscilloscope();
   private readonly sound = new NeuralSoundscape();
 
@@ -27,6 +28,8 @@ class CerebraApp {
   private showLabels = true;
   private autoRotate = true;
   private liveStageIndex = 0;
+  private liveStageLabels: string[] = [];
+  private lastInspectorUserScroll = Number.NEGATIVE_INFINITY;
 
   // DOM References
   private readonly leftKicker = document.getElementById('left-panel-kicker')!;
@@ -38,17 +41,18 @@ class CerebraApp {
   private readonly tooltipName = this.tooltip.querySelector('.tooltip-name')!;
   private readonly tooltipLatin = this.tooltip.querySelector('.tooltip-latin')!;
   private readonly hint = document.getElementById('interaction-hint')!;
+  private readonly inspector = document.getElementById('right-inspector')!;
+  private readonly sheetToggle = document.getElementById('sheet-toggle') as HTMLButtonElement;
+  private readonly sheetTitle = document.getElementById('sheet-title')!;
+  private readonly sheetLive = document.getElementById('sheet-live')!;
+  private readonly webglNotice = document.getElementById('webgl-notice')!;
 
   constructor() {
     const viewport = document.getElementById('viewport-container')!;
     const canvas = document.getElementById('brain-canvas') as HTMLCanvasElement;
     const labelsLayer = document.getElementById('labels-layer')!;
 
-    this.scene = new BrainScene(viewport, canvas, labelsLayer, {
-      onRegionSelect: (regionId) => this.handleDirectRegionSelect(regionId),
-      onRegionHover: (regionId, x, y) => this.handleRegionHover(regionId, x, y),
-      onStageChange: (stageIdx) => this.handleLiveStageUpdate(stageIdx),
-    });
+    this.scene = this.createScene(viewport, canvas, labelsLayer);
 
     this.bindControls();
 
@@ -59,6 +63,49 @@ class CerebraApp {
     // Auto-fade interaction hint after user starts interacting
     window.setTimeout(() => this.hint.classList.add('faded'), 8500);
     canvas.addEventListener('pointerdown', () => this.hint.classList.add('faded'), { once: true });
+  }
+
+  /**
+   * Build the WebGL scene, or fall back to a 2D-only atlas when WebGL is unavailable
+   * (blocked GPU, old browser, headless). The panels, EEG and stage timeline keep working either way.
+   */
+  private createScene(viewport: HTMLElement, canvas: HTMLCanvasElement, labelsLayer: HTMLElement): SceneController {
+    const onStageChange = (stageIdx: number) => this.handleLiveStageUpdate(stageIdx);
+
+    if (CerebraApp.supportsWebGL2()) {
+      try {
+        const scene = new BrainScene(viewport, canvas, labelsLayer, {
+          onRegionSelect: (regionId) => this.handleDirectRegionSelect(regionId),
+          onRegionHover: (regionId, x, y) => this.handleRegionHover(regionId, x, y),
+          onStageChange,
+        });
+        canvas.addEventListener('webglcontextlost', () => this.showWebGLNotice(true));
+        canvas.addEventListener('webglcontextrestored', () => this.showWebGLNotice(false));
+        return scene;
+      } catch (err) {
+        console.error('[CEREBRA] WebGL scene failed to initialise, using 2D fallback.', err);
+      }
+    }
+
+    canvas.classList.add('hidden');
+    labelsLayer.classList.add('hidden');
+    this.hint.classList.add('hidden');
+    document.body.classList.add('no-webgl');
+    this.showWebGLNotice(true);
+    return new FallbackScene(onStageChange);
+  }
+
+  private static supportsWebGL2(): boolean {
+    try {
+      const probe = document.createElement('canvas');
+      return !!(window.WebGL2RenderingContext && probe.getContext('webgl2'));
+    } catch {
+      return false;
+    }
+  }
+
+  private showWebGLNotice(show: boolean): void {
+    this.webglNotice.classList.toggle('hidden', !show);
   }
 
   private applyInitialStateFromHash(): void {
@@ -88,13 +135,42 @@ class CerebraApp {
   }
 
   private bindControls(): void {
-    // Top Mode Tabs
-    document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
+    // Top Mode Tabs (WAI-ARIA tabs pattern: roving tabindex + arrow/Home/End keys)
+    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.mode-tab'));
+    tabs.forEach((btn, idx) => {
       btn.addEventListener('click', () => {
         const nextMode = btn.dataset.mode as AppMode;
         if (nextMode) this.setMode(nextMode);
       });
+      btn.addEventListener('keydown', (e) => {
+        let next = -1;
+        if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next < 0) return;
+        e.preventDefault();
+        tabs[next].focus();
+        const nextMode = tabs[next].dataset.mode as AppMode;
+        if (nextMode) this.setMode(nextMode);
+      });
     });
+
+    // Mobile bottom sheet
+    this.sheetToggle.addEventListener('click', () => this.setSheetOpen(!this.isSheetOpen()));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.isSheetOpen()) {
+        this.setSheetOpen(false);
+        this.sheetToggle.focus();
+      }
+    });
+
+    // Remember when the user scrolls the inspector so live-stage auto-scroll doesn't fight them
+    const markUserScroll = () => {
+      this.lastInspectorUserScroll = performance.now();
+    };
+    this.inspectorContent.addEventListener('wheel', markUserScroll, { passive: true });
+    this.inspectorContent.addEventListener('touchmove', markUserScroll, { passive: true });
 
     // View Style Buttons
     document.querySelectorAll<HTMLButtonElement>('.view-modes .dock-btn').forEach((btn) => {
@@ -114,6 +190,9 @@ class CerebraApp {
       this.eeg.setPlaying(this.playing);
       iconPause.classList.toggle('hidden', !this.playing);
       iconPlay.classList.toggle('hidden', this.playing);
+      const label = this.playing ? '애니메이션 일시정지' : '애니메이션 재생';
+      playPauseBtn.setAttribute('aria-label', label);
+      playPauseBtn.title = label;
     });
 
     // Speed Slider
@@ -130,6 +209,7 @@ class CerebraApp {
     labelsBtn.addEventListener('click', () => {
       this.showLabels = !this.showLabels;
       labelsBtn.classList.toggle('active', this.showLabels);
+      labelsBtn.setAttribute('aria-pressed', String(this.showLabels));
       this.scene.setShowLabels(this.showLabels);
     });
 
@@ -138,6 +218,7 @@ class CerebraApp {
     rotateBtn.addEventListener('click', () => {
       this.autoRotate = !this.autoRotate;
       rotateBtn.classList.toggle('active', this.autoRotate);
+      rotateBtn.setAttribute('aria-pressed', String(this.autoRotate));
       this.scene.setAutoRotate(this.autoRotate);
     });
 
@@ -167,7 +248,9 @@ class CerebraApp {
   private setViewStyle(style: ViewStyle): void {
     this.scene.applyViewStyle(style);
     document.querySelectorAll<HTMLButtonElement>('.view-modes .dock-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.view === style);
+      const active = btn.dataset.view === style;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
     });
   }
 
@@ -178,6 +261,7 @@ class CerebraApp {
       const active = btn.dataset.mode === mode;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', String(active));
+      btn.tabIndex = active ? 0 : -1;
     });
 
     if (mode === 'anatomy') {
@@ -224,14 +308,74 @@ class CerebraApp {
     this.tooltip.style.left = `${x}px`;
     this.tooltip.style.top = `${y}px`;
     this.tooltip.classList.remove('hidden');
+    // Open toward the left near the right edge so the tooltip never runs off-screen
+    this.tooltip.classList.toggle('flip-x', x + this.tooltip.offsetWidth + 24 > window.innerWidth);
   }
 
   private handleLiveStageUpdate(stageIdx: number): void {
     this.liveStageIndex = stageIdx;
     const stageEls = this.inspectorContent.querySelectorAll<HTMLElement>('.stage-item');
     stageEls.forEach((el, idx) => {
-      el.classList.toggle('is-live', idx === stageIdx);
+      const live = idx === stageIdx;
+      el.classList.toggle('is-live', live);
+      if (live) {
+        el.setAttribute('aria-current', 'step');
+        this.scrollStageIntoView(el);
+      } else {
+        el.removeAttribute('aria-current');
+      }
     });
+    this.updateSheetLive();
+  }
+
+  /**
+   * Keep the live stage visible inside the inspector, without touching page scroll and
+   * without overriding the reader: skipped for a few seconds after they scroll the panel themselves.
+   */
+  private scrollStageIntoView(el: HTMLElement): void {
+    if (performance.now() - this.lastInspectorUserScroll < 4000) return;
+    const container = this.inspectorContent;
+    if (container.clientHeight === 0) return; // collapsed sheet / hidden panel
+    const c = container.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const margin = 12;
+    let delta = 0;
+    if (r.bottom > c.bottom - margin) delta = r.bottom - c.bottom + margin;
+    else if (r.top < c.top + margin) delta = r.top - c.top - margin;
+    if (delta === 0) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    container.scrollBy({ top: delta, behavior: reduceMotion ? 'auto' : 'smooth' });
+  }
+
+  /* =========================================================
+     MOBILE BOTTOM SHEET
+     ========================================================= */
+  private isSheetOpen(): boolean {
+    return this.inspector.classList.contains('is-expanded');
+  }
+
+  private setSheetOpen(open: boolean): void {
+    this.inspector.classList.toggle('is-expanded', open);
+    document.body.classList.toggle('sheet-open', open);
+    this.sheetToggle.setAttribute('aria-expanded', String(open));
+  }
+
+  /** Called after each inspector render: title + context shown on the collapsed sheet handle. */
+  private setSheetSummary(title: string, stageLabels: string[], fallbackLive: string): void {
+    this.sheetTitle.textContent = title;
+    this.liveStageLabels = stageLabels;
+    this.sheetLive.dataset.fallback = fallbackLive;
+    this.lastInspectorUserScroll = Number.NEGATIVE_INFINITY;
+    this.inspectorContent.scrollTop = 0;
+    this.updateSheetLive();
+  }
+
+  private updateSheetLive(): void {
+    // Stage labels already carry their own "1." prefix; drop it since the counter shows the step
+    const label = this.liveStageLabels[this.liveStageIndex]?.replace(/^\d+\.\s*/, '');
+    this.sheetLive.textContent = label
+      ? `${this.liveStageIndex + 1}/${this.liveStageLabels.length} · ${label}`
+      : this.sheetLive.dataset.fallback ?? '';
   }
 
   /* =========================================================
@@ -253,7 +397,7 @@ class CerebraApp {
           ${items
             .map(
               (r) => `
-            <button type="button" class="selector-item ${r.id === this.activeRegionId ? 'active' : ''}" data-id="${r.id}">
+            <button type="button" class="selector-item ${r.id === this.activeRegionId ? 'active' : ''}" data-id="${r.id}" aria-current="${r.id === this.activeRegionId}">
               <span class="item-swatch" style="background:${r.color}"></span>
               <div class="item-meta">
                 <div class="item-name">${r.nameKo}</div>
@@ -281,6 +425,7 @@ class CerebraApp {
 
     this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.id === regionId);
+      btn.setAttribute('aria-current', String(btn.dataset.id === regionId));
     });
 
     this.scene.focusRegion(regionId);
@@ -354,6 +499,8 @@ class CerebraApp {
       }
     `;
 
+    this.setSheetSummary(reg.nameKo, [], reg.categoryKo);
+
     this.inspectorContent.querySelectorAll<HTMLButtonElement>('.jump-pathway').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (btn.dataset.id) {
@@ -390,7 +537,7 @@ class CerebraApp {
           ${items
             .map(
               (p) => `
-            <button type="button" class="selector-item ${p.id === this.activePathwayId ? 'active' : ''}" data-id="${p.id}">
+            <button type="button" class="selector-item ${p.id === this.activePathwayId ? 'active' : ''}" data-id="${p.id}" aria-current="${p.id === this.activePathwayId}">
               <span class="item-swatch" style="background:${p.color}"></span>
               <div class="item-meta">
                 <div class="item-name">${p.nameKo}</div>
@@ -416,9 +563,11 @@ class CerebraApp {
     const pathway = NEURAL_PATHWAYS.find((p) => p.id === pathwayId);
     if (!pathway) return;
     this.activePathwayId = pathwayId;
+    this.liveStageIndex = 0;
 
     this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.id === pathwayId);
+      btn.setAttribute('aria-current', String(btn.dataset.id === pathwayId));
     });
 
     this.scene.setCircuit({
@@ -463,13 +612,13 @@ class CerebraApp {
           ${pathway.stages
             .map(
               (s, i) => `
-            <div class="stage-item ${i === this.liveStageIndex ? 'is-live' : ''}" data-region="${s.regionId}">
-              <div class="stage-head">
+            <button type="button" class="stage-item ${i === 0 ? 'is-live' : ''}" data-region="${s.regionId}"${i === 0 ? ' aria-current="step"' : ''}>
+              <span class="stage-head">
                 <span class="stage-label">${s.labelKo}</span>
                 <span class="stage-time">${s.timeMs}</span>
-              </div>
-              <p class="stage-detail">${s.detail}</p>
-            </div>
+              </span>
+              <span class="stage-detail">${s.detail}</span>
+            </button>
           `
             )
             .join('')}
@@ -495,6 +644,7 @@ class CerebraApp {
     `;
 
     this.bindInspectorRegionLinks();
+    this.setSheetSummary(pathway.nameKo, pathway.stages.map((s) => s.labelKo), pathway.categoryKo);
 
     const eegCanvas = document.getElementById('eeg-canvas') as HTMLCanvasElement | null;
     if (eegCanvas) {
@@ -525,7 +675,7 @@ class CerebraApp {
           ${items
             .map(
               (e) => `
-            <button type="button" class="selector-item ${e.id === this.activeEmotionId ? 'active' : ''}" data-id="${e.id}">
+            <button type="button" class="selector-item ${e.id === this.activeEmotionId ? 'active' : ''}" data-id="${e.id}" aria-current="${e.id === this.activeEmotionId}">
               <span class="item-hanja" style="color:${e.color}">${e.hanja}</span>
               <div class="item-meta">
                 <div class="item-name">${e.nameKo}</div>
@@ -551,9 +701,11 @@ class CerebraApp {
     const emotion = EMOTION_PROFILES.find((e) => e.id === emotionId);
     if (!emotion) return;
     this.activeEmotionId = emotionId;
+    this.liveStageIndex = 0;
 
     this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.id === emotionId);
+      btn.setAttribute('aria-current', String(btn.dataset.id === emotionId));
     });
 
     // Map each emotion to its bespoke neurotransmitter particle choreography
@@ -646,13 +798,13 @@ class CerebraApp {
           ${emotion.stages
             .map(
               (s, i) => `
-            <div class="stage-item ${i === this.liveStageIndex ? 'is-live' : ''}" data-region="${s.regionId}">
-              <div class="stage-head">
+            <button type="button" class="stage-item ${i === 0 ? 'is-live' : ''}" data-region="${s.regionId}"${i === 0 ? ' aria-current="step"' : ''}>
+              <span class="stage-head">
                 <span class="stage-label">${s.labelKo}</span>
                 <span class="stage-time">${s.timeMs}</span>
-              </div>
-              <p class="stage-detail">${s.detail}</p>
-            </div>
+              </span>
+              <span class="stage-detail">${s.detail}</span>
+            </button>
           `
             )
             .join('')}
@@ -678,6 +830,7 @@ class CerebraApp {
     `;
 
     this.bindInspectorRegionLinks();
+    this.setSheetSummary(`${emotion.hanja} ${emotion.nameKo}`, emotion.stages.map((s) => s.labelKo), emotion.poeticTitle);
 
     const eegCanvas = document.getElementById('eeg-canvas') as HTMLCanvasElement | null;
     if (eegCanvas) {

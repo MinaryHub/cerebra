@@ -16,13 +16,38 @@ import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '..
 
 export type ViewStyle = 'translucent' | 'split' | 'connectome' | 'cortex';
 
+/** Public surface the UI layer drives; implemented by BrainScene and the no-WebGL fallback. */
+export interface SceneController {
+  applyViewStyle(style: ViewStyle): void;
+  setCircuit(config: CircuitConfig): void;
+  focusRegion(regionId: string): void;
+  flyTo(pos: Vec3Tuple, target: Vec3Tuple, immediate?: boolean): void;
+  resetCamera(): void;
+  snapToGoal(): void;
+  setShowLabels(show: boolean): void;
+  setAutoRotate(enabled: boolean): void;
+  setPlaying(playing: boolean): void;
+  setSpeed(multiplier: number): void;
+}
+
+export interface CircuitConfig {
+  tracts: PathwayTract[];
+  activeRegions: string[];
+  stageRegions: string[];
+  color: string;
+  secondaryColor: string;
+  motionMode?: 'flow' | 'rise' | 'surge' | 'drift' | 'harmony';
+  cameraPos?: Vec3Tuple;
+  cameraTarget?: Vec3Tuple;
+}
+
 export interface SceneCallbacks {
   onRegionSelect: (regionId: string) => void;
   onRegionHover: (regionId: string | null, x: number, y: number) => void;
   onStageChange: (stageIndex: number) => void;
 }
 
-export class BrainScene {
+export class BrainScene implements SceneController {
   private readonly container: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly labelsLayer: HTMLElement;
@@ -339,6 +364,8 @@ export class BrainScene {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'pin-label';
+      // The layer is aria-hidden (the left list offers the same choices), so keep pins out of the tab order.
+      btn.tabIndex = -1;
       btn.dataset.regionId = region.id;
       btn.innerHTML = `<span class="pin-dot" style="background:${region.color}"></span><span class="pin-text">${region.nameKo}</span>`;
       btn.addEventListener('click', (e) => {
@@ -355,6 +382,8 @@ export class BrainScene {
     this.canvas.addEventListener('pointermove', this.handlePointerMove);
     this.canvas.addEventListener('pointerdown', this.handlePointerDown);
     this.canvas.addEventListener('pointerup', this.handlePointerUp);
+    this.canvas.addEventListener('pointerleave', this.handlePointerLeave);
+    this.canvas.addEventListener('pointercancel', this.handlePointerCancel);
   }
 
   private handleResize = (): void => {
@@ -402,7 +431,27 @@ export class BrainScene {
     this.callbacks.onRegionHover(rid, e.clientX, e.clientY);
   };
 
+  private clearHover(): void {
+    if (this.hoveredRegionId !== null) {
+      this.hoveredRegionId = null;
+    }
+    this.canvas.style.cursor = 'grab';
+    this.callbacks.onRegionHover(null, 0, 0);
+  }
+
+  // Pointer left the canvas (e.g. onto a side panel): drop the hover state so the tooltip doesn't linger.
+  private handlePointerLeave = (): void => {
+    if (!this.isPointerDown) this.clearHover();
+  };
+
+  // Touch scroll / system gesture interrupted the pointer: never leave the scene stuck in "dragging".
+  private handlePointerCancel = (): void => {
+    this.isPointerDown = false;
+    this.clearHover();
+  };
+
   private handlePointerDown = (e: PointerEvent): void => {
+    this.callbacks.onRegionHover(null, 0, 0);
     this.isPointerDown = true;
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
     this.canvas.style.cursor = 'grabbing';
@@ -474,16 +523,7 @@ export class BrainScene {
     }
   }
 
-  public setCircuit(config: {
-    tracts: PathwayTract[];
-    activeRegions: string[];
-    stageRegions: string[];
-    color: string;
-    secondaryColor: string;
-    motionMode?: 'flow' | 'rise' | 'surge' | 'drift' | 'harmony';
-    cameraPos?: Vec3Tuple;
-    cameraTarget?: Vec3Tuple;
-  }): void {
+  public setCircuit(config: CircuitConfig): void {
     this.selectedRegionId = null;
     this.activeRegionIds = new Set(config.activeRegions);
     this.targetCoreColor = new THREE.Color(config.color);
@@ -707,6 +747,8 @@ export class BrainScene {
     this.canvas.removeEventListener('pointermove', this.handlePointerMove);
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
     this.canvas.removeEventListener('pointerup', this.handlePointerUp);
+    this.canvas.removeEventListener('pointerleave', this.handlePointerLeave);
+    this.canvas.removeEventListener('pointercancel', this.handlePointerCancel);
     this.controls.dispose();
     this.renderer.dispose();
   }
