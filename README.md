@@ -25,23 +25,49 @@
 
 ## 스크린샷 (Screenshots)
 
-### 1. 시각 인식 경로 (Sensory Pathway · 투시 피질)
-![시각 인식 경로](./screenshots/01-vision-pathway.png)
+> 모든 이미지는 실제 앱 화면입니다 (`screenshots/` 폴더, 데스크톱 1440×900 @2x · 모바일 iPhone 13).
 
-### 2. 기억 형성 · 파페츠 회로 (Memory Consolidation · 커넥톰 뷰)
-![기억 형성 커넥톰](./screenshots/02-memory-circuit.png)
+### 1. 시각 인식 경로 — 안구·시신경 교차에서 V1·전전두엽까지 (투시 피질)
+![시각 인식 경로](./screenshots/01-vision-pathway.jpg)
+
+### 2. 기억 형성 · 파페츠 회로 (커넥톰 뷰)
+![기억 형성 커넥톰](./screenshots/02-memory-circuit.jpg)
 
 ### 3. 희(喜 · 기쁨) — 도파민 보상회로 & 황금빛 상승 파동
-![희 기쁨 감정 회로](./screenshots/03-emotion-joy.png)
+![희 기쁨 감정 회로](./screenshots/03-emotion-joy.jpg)
 
 ### 4. 노(怒 · 분노) — 편도체 경보와 전전두엽 억제 갈등
-![노 분노 감정 회로](./screenshots/04-emotion-anger.png)
+![노 분노 감정 회로](./screenshots/04-emotion-anger.jpg)
 
 ### 5. 애(哀 · 슬픔) — 슬하 전대상피질(BA25) & 심해 청빛 공명
-![애 슬픔 감정 회로](./screenshots/05-emotion-sorrow.png)
+![애 슬픔 감정 회로](./screenshots/05-emotion-sorrow.jpg)
 
-### 6. 반구 절개 해부 (Hemisphere Split · 해마·편도체·시상·뇌량)
-![반구 절개 해부](./screenshots/06-split-limbic-anatomy.png)
+### 6. 반구 절개 해부 — 해마·편도체·시상·뇌량
+![반구 절개 해부](./screenshots/06-split-limbic-anatomy.jpg)
+
+### 7. 외피 해부 — 살아있는 조직처럼 렌더링한 대뇌 피질
+![사실적 대뇌 피질](./screenshots/07-realistic-cortex.jpg)
+
+### 8. 엽 구분 — 전두·두정·측두·후두엽
+![대뇌 엽 구분](./screenshots/08-cortex-lobes.jpg)
+
+### 9. 안구와 시각 전달로 — 시신경 · 시신경 교차 · 시삭
+![안구와 시신경](./screenshots/09-eye-optic-nerve.jpg)
+
+### 10. 소뇌 엽편과 뇌간 — 충부 · 수평열 · 기저동맥
+![소뇌와 뇌간](./screenshots/10-cerebellum-brainstem.jpg)
+
+### 11. 가이드 투어 — 감각에서 감정까지 자동 재생
+![가이드 투어](./screenshots/11-guided-tour.jpg)
+
+### 12. 감정 비교 — 신경전달물질 · 뇌파 · 관여 부위
+![감정 비교](./screenshots/12-emotion-compare.jpg)
+
+### 13. 모바일 — 하단 시트로 보는 상세 정보
+<p>
+  <img src="./screenshots/13-mobile.jpg" alt="모바일 화면" width="280" />
+  <img src="./screenshots/14-mobile-sheet.jpg" alt="모바일 상세 시트" width="280" />
+</p>
 
 ---
 
