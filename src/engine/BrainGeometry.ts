@@ -27,7 +27,7 @@ export const LOBE_COLORS = {
   occipital: new THREE.Color('#d8667c'),
 } as const;
 
-export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heightSegments = 180): THREE.BufferGeometry {
+export function createHemisphereGeometry(side: -1 | 1, widthSegments = 288, heightSegments = 216): THREE.BufferGeometry {
   // Dense tessellation so narrow sulci read as real grooves rather than soft dents.
   // (A coarse copy of the same surface is used as an invisible ray-picking proxy.)
   const geo = new THREE.SphereGeometry(1, widthSegments, heightSegments);
@@ -35,6 +35,8 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heig
   const count = pos.count;
   const colors = new Float32Array(count * 3);
   const lobeColors = new Float32Array(count * 3);
+  const depths = new Float32Array(count);
+  const carves = new Float32Array(count);
 
   const v = new THREE.Vector3();
 
@@ -181,27 +183,15 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heig
     );
     const medialDamp = lat < 0.04 ? 0.28 : 1.0;
 
-    const outDir = new THREE.Vector3(
-      lat < 0 ? -side * 0.25 : x,
-      y * 0.95,
-      z * 0.72
-    ).normalize();
-
     const sulcusCarve =
-      (foldVal - 0.7) * 0.13 * medialDamp -
+      (foldVal - 0.7) * 0.15 * medialDamp -
       sylvianIndent * 0.24 -
       centralIndent * 0.07 -
       poIndent * 0.05 -
       secondaryIndent * 0.045;
 
-    x += outDir.x * sulcusCarve;
-    y += outDir.y * sulcusCarve;
-    z += outDir.z * sulcusCarve;
-
-    // Keep hemispheres cleanly separated across the longitudinal fissure
-    if (side === 1 && x < 0.028) x = 0.028;
-    if (side === -1 && x > -0.028) x = -0.028;
-
+    // Carving is applied in a second pass along the true normal of this base shape
+    carves[i] = sulcusCarve;
     pos.setXYZ(i, x, y, z);
 
     // Encode anatomical curvature / ambient occlusion in vertex color
@@ -209,12 +199,7 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heig
       0,
       Math.min(1, foldVal - sylvianIndent * 0.75 - centralIndent * 0.45 - secondaryIndent * 0.4 - poIndent * 0.3)
     );
-    const cR = 0.18 + depth * 0.72;
-    const cG = 0.24 + depth * 0.70;
-    const cB = 0.34 + depth * 0.62;
-    colors[i * 3] = cR;
-    colors[i * 3 + 1] = cG;
-    colors[i * 3 + 2] = cB;
+    depths[i] = depth;
 
     // Lobe membership (boundaries follow the fissures above)
     const lobe =
@@ -230,10 +215,193 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heig
     lobeColors[i * 3 + 2] = lobe.b;
   }
 
+  // Pass 2: displace along the base surface normal (an approximate radial direction sheared
+  // the sulcal walls into plate-like ledges). Normals are welded across the sphere seam so
+  // duplicate seam vertices move identically and no crack opens.
+  const canon = weldMap(geo);
+  // A distance field creases where a point is equidistant from two sulci (the gyral crest);
+  // two rounds of mesh smoothing on the displacement round those crests off.
+  const smoothCarves = smoothScalar(geo, canon, carves, 2);
+  carves.set(smoothCarves);
+  depths.set(smoothScalar(geo, canon, depths, 1));
+  geo.computeVertexNormals();
+  weldNormals(geo, canon);
+  const nrm = geo.attributes.normal as THREE.BufferAttribute;
+  for (let i = 0; i < count; i++) {
+    const c = carves[i] * (nrm.getX(i) * side < 0 ? 0.6 : 1); // shallower on the medial wall
+    let x = pos.getX(i) + nrm.getX(i) * c;
+    const y = pos.getY(i) + nrm.getY(i) * c;
+    const z = pos.getZ(i) + nrm.getZ(i) * c;
+    // Keep hemispheres cleanly separated across the longitudinal fissure
+    if (side === 1 && x < 0.028) x = 0.028;
+    if (side === -1 && x > -0.028) x = -0.028;
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  weldNormals(geo, canon);
+
+  // Baked cavity occlusion from the actual mesh: crevices, fissures and the gaps between lobes
+  // darken in proportion to how deeply they are recessed (not just where the fold noise says).
+  const cavity = computeCavity(geo, 5);
+  for (let i = 0; i < count; i++) {
+    const ao = Math.max(0.25, Math.min(1, 1 - cavity[i] * 1.6));
+    // Crevice shading: sqrt keeps crowns and walls bright and confines the darkness to a thin
+    // line at the sulcal floor — how tightly packed gyri look on a real brain.
+    const depth = Math.sqrt(depths[i]) * ao;
+    colors[i * 3] = 0.18 + depth * 0.72;
+    colors[i * 3 + 1] = 0.24 + depth * 0.7;
+    colors[i * 3 + 2] = 0.34 + depth * 0.62;
+  }
+
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.setAttribute('lobeColor', new THREE.BufferAttribute(lobeColors, 3));
-  geo.computeVertexNormals();
   return geo;
+}
+
+/**
+ * Per-vertex concavity ("cavity map") of an indexed mesh: the umbrella-Laplacian (mean of the
+ * neighbours minus the vertex) projected on the normal and normalised by local edge length.
+ * Positive = recessed. Seam / pole duplicates are welded by position so the seam leaves no line.
+ * `blur` rounds of neighbour averaging widen fine crevice values into soft occlusion.
+ */
+/** Canonical vertex id per vertex: duplicates sharing a position (sphere seam / poles) map to one. */
+function weldMap(geo: THREE.BufferGeometry): Int32Array {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const n = pos.count;
+  const canon = new Int32Array(n);
+  const seen = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const key = `${pos.getX(i).toFixed(4)},${pos.getY(i).toFixed(4)},${pos.getZ(i).toFixed(4)}`;
+    const c = seen.get(key);
+    if (c === undefined) {
+      seen.set(key, i);
+      canon[i] = i;
+    } else {
+      canon[i] = c;
+    }
+  }
+  return canon;
+}
+
+/** Average the normals of welded duplicates so seam vertices shade and displace identically. */
+function weldNormals(geo: THREE.BufferGeometry, canon: Int32Array): void {
+  const nor = geo.attributes.normal as THREE.BufferAttribute;
+  const n = nor.count;
+  const acc = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const c = canon[i];
+    acc[c * 3] += nor.getX(i);
+    acc[c * 3 + 1] += nor.getY(i);
+    acc[c * 3 + 2] += nor.getZ(i);
+  }
+  for (let i = 0; i < n; i++) {
+    const c = canon[i];
+    const x = acc[c * 3];
+    const y = acc[c * 3 + 1];
+    const z = acc[c * 3 + 2];
+    const l = Math.hypot(x, y, z) || 1;
+    nor.setXYZ(i, x / l, y / l, z / l);
+  }
+  nor.needsUpdate = true;
+}
+
+/** Neighbour-average a per-vertex scalar over the mesh `iterations` times (seam-welded). */
+function smoothScalar(geo: THREE.BufferGeometry, canon: Int32Array, values: Float32Array, iterations: number): Float32Array {
+  const idx = geo.index!.array;
+  const n = values.length;
+  let cur = values;
+  for (let it = 0; it < iterations; it++) {
+    const acc = new Float32Array(n);
+    const num = new Float32Array(n);
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = canon[idx[t]];
+      const b = canon[idx[t + 1]];
+      const c = canon[idx[t + 2]];
+      acc[a] += cur[b] + cur[c];
+      acc[b] += cur[a] + cur[c];
+      acc[c] += cur[a] + cur[b];
+      num[a] += 2;
+      num[b] += 2;
+      num[c] += 2;
+    }
+    const next = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const k = canon[i];
+      // Half self, half neighbours: keeps sulci in place while removing kinks
+      next[i] = num[k] > 0 ? cur[k] * 0.5 + (acc[k] / num[k]) * 0.5 : cur[i];
+    }
+    cur = next;
+  }
+  return cur;
+}
+
+function computeCavity(geo: THREE.BufferGeometry, blur: number): Float32Array {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const nor = geo.attributes.normal as THREE.BufferAttribute;
+  const index = geo.index!;
+  const n = pos.count;
+  const canon = weldMap(geo);
+
+  const sum = new Float32Array(n * 3);
+  const cnt = new Float32Array(n);
+  const edge = new Float32Array(n);
+  const idx = index.array;
+  const addPair = (a: number, b: number) => {
+    const dx = pos.getX(b) - pos.getX(a);
+    const dy = pos.getY(b) - pos.getY(a);
+    const dz = pos.getZ(b) - pos.getZ(a);
+    sum[a * 3] += dx;
+    sum[a * 3 + 1] += dy;
+    sum[a * 3 + 2] += dz;
+    edge[a] += Math.sqrt(dx * dx + dy * dy + dz * dz);
+    cnt[a] += 1;
+  };
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = canon[idx[t]];
+    const b = canon[idx[t + 1]];
+    const c = canon[idx[t + 2]];
+    if (a === b || b === c || a === c) continue; // degenerate pole triangles
+    addPair(a, b);
+    addPair(a, c);
+    addPair(b, a);
+    addPair(b, c);
+    addPair(c, a);
+    addPair(c, b);
+  }
+
+  let cav = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = canon[i];
+    if (cnt[k] === 0) continue;
+    const lx = sum[k * 3] / cnt[k];
+    const ly = sum[k * 3 + 1] / cnt[k];
+    const lz = sum[k * 3 + 2] / cnt[k];
+    const meanEdge = edge[k] / cnt[k];
+    const d = lx * nor.getX(i) + ly * nor.getY(i) + lz * nor.getZ(i);
+    cav[i] = Math.max(0, d / Math.max(meanEdge, 1e-5));
+  }
+
+  // Neighbour blur (on canonical ids) so occlusion fades smoothly up the sulcal walls
+  for (let it = 0; it < blur; it++) {
+    const acc = new Float32Array(n);
+    const num = new Float32Array(n);
+    for (let t = 0; t < idx.length; t += 3) {
+      const tri = [canon[idx[t]], canon[idx[t + 1]], canon[idx[t + 2]]];
+      for (const a of tri) {
+        for (const b of tri) {
+          acc[a] += cav[b];
+          num[a] += 1;
+        }
+      }
+    }
+    const next = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const k = canon[i];
+      next[i] = num[k] > 0 ? acc[k] / num[k] : cav[i];
+    }
+    cav = next;
+  }
+  return cav;
 }
 
 /**
