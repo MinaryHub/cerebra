@@ -75,6 +75,13 @@ export class FallbackScene implements SceneController {
   public relayout(): void {}
   public setLobeColors(_on: boolean): void {}
   public setReducedMotion(_reduce: boolean): void {}
+  // Micro levels need WebGL; the 2D fallback stays at the whole-brain level
+  public setLevel(_level: number): void {}
+  public getLevel(): number {
+    return 0;
+  }
+  public setMicroContext(): void {}
+  public seekSynapseStage(_index: number): void {}
 
   public dispose(): void {
     window.clearInterval(this.timer);
