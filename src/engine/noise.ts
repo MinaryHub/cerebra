@@ -76,28 +76,50 @@ export function noise3D(x: number, y: number, z: number): number {
 }
 
 /**
- * Smooth domain-warped meandering gyri/sulci folding function.
- * Returns a value in [0, 1] where 0 = smooth rounded sulcus valley and 1 = plump gyrus crown.
+ * Approximate distance (in noise-domain units) from p to the zero-contour of noise3D at
+ * frequency f, via the first-order estimate |n| / |∇n|. Zero-contours of smooth noise are
+ * long meandering curves — exactly the topology of cortical sulci.
+ */
+function contourDistance(x: number, y: number, z: number, f: number, ox: number, oy: number, oz: number): number {
+  const e = 0.012;
+  const px = x * f + ox;
+  const py = y * f + oy;
+  const pz = z * f + oz;
+  const n = noise3D(px, py, pz);
+  const gx = (noise3D(px + e, py, pz) - n) / e;
+  const gy = (noise3D(px, py + e, pz) - n) / e;
+  const gz = (noise3D(px, py, pz + e) - n) / e;
+  const g = Math.sqrt(gx * gx + gy * gy + gz * gz) * f; // gradient w.r.t. unscaled coords
+  return Math.abs(n) / Math.max(g, 0.35);
+}
+
+/**
+ * Domain-warped cortical folding: returns 0 at a sulcal floor and 1 on a gyral crown.
+ *
+ * Sulci are the union of two meandering contour networks (primary + finer secondary).
+ * The surface height is a rounded profile of the distance to the nearest sulcus, saturating
+ * at the gyral half-width — so gyri come out as continuous ridges of near-constant width
+ * (like real ~1 cm gyri) separated by narrow, sharp sulci, rather than random lumps and pits.
  */
 export function corticalFold(x: number, y: number, z: number): number {
-  // Organic meandering domain warp producing realistic cerebral convolutions
-  const wx = x + 0.42 * noise3D(x * 0.95 + 3.1, y * 0.95 - 1.7, z * 0.95 + 0.8);
-  const wy = y + 0.42 * noise3D(x * 0.95 - 4.2, y * 0.95 + 2.4, z * 0.95 - 2.1);
-  const wz = z + 0.42 * noise3D(x * 0.95 + 1.4, y * 0.95 + 3.9, z * 0.95 + 4.3);
+  // Organic meandering domain warp
+  const wx = x + 0.38 * noise3D(x * 0.95 + 3.1, y * 0.95 - 1.7, z * 0.95 + 0.8);
+  const wy = y + 0.38 * noise3D(x * 0.95 - 4.2, y * 0.95 + 2.4, z * 0.95 - 2.1);
+  const wz = z + 0.38 * noise3D(x * 0.95 + 1.4, y * 0.95 + 3.9, z * 0.95 + 4.3);
 
-  // Smooth differentiable valley using sqrt(n^2 + eps) so sulci never crease jaggedly
-  // Narrow sulcal valleys (small eps) between broad gyral crowns, at a gyral pitch close to anatomy
-  const n1 = noise3D(wx * 2.6, wy * 2.6, wz * 2.6);
-  const smoothAbs1 = Math.sqrt(n1 * n1 + 0.012) - Math.sqrt(0.012);
-  const gyrus1 = 1.0 - Math.min(1.0, smoothAbs1 * 2.1);
+  const d1 = contourDistance(wx, wy, wz, 1.7, 0, 0, 0);
+  // Secondary network only splits gyri that grew too wide
+  const d2 = contourDistance(wx, wy, wz, 2.5, 11.3, -7.1, 5.7) * 1.3;
+  // Smooth minimum: no creases where the two sulcal networks meet
+  const k = 0.035;
+  const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (d2 - d1)) / k));
+  const d = d2 * (1 - h) + d1 * h - k * h * (1 - h);
 
-  // Broad undulating secondary folds
-  const n2 = noise3D(wx * 4.4 + 11.3, wy * 4.4 - 7.1, wz * 4.4 + 5.7);
-  const smoothAbs2 = Math.sqrt(n2 * n2 + 0.03) - Math.sqrt(0.03);
-  const gyrus2 = 1.0 - Math.min(1.0, smoothAbs2 * 1.7);
-
-  const combined = gyrus1 * 0.72 + gyrus2 * 0.28;
-  // Plump rounded crown curve (steep valleys, broad pillowy crowns)
-  const t = Math.max(0, Math.min(1, (combined - 0.12) / 0.88));
-  return Math.pow(t * t * (3 - 2 * t), 0.75);
+  const halfWidth = 0.13;
+  const t = Math.max(0, Math.min(1, d / halfWidth));
+  // Narrow rounded sulcal floor and walls, plus a gentle dome so wide gyri stay convex
+  // instead of flattening into slabs
+  const wall = Math.sin(t * Math.PI * 0.5);
+  const dome = Math.min(1, d / (halfWidth * 2.4));
+  return wall * 0.84 + dome * 0.16;
 }

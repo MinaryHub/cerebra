@@ -126,6 +126,8 @@ export class BrainScene implements SceneController {
   private readonly hemiGroundCool = new THREE.Color(0x0f172a);
   private readonly hemiGroundWarm = new THREE.Color(0x2b1a1c);
   private readonly rimLight: THREE.DirectionalLight;
+  /** Key light that follows the camera (upper-left of view) so every side shows its relief. */
+  private readonly headLight = new THREE.DirectionalLight(0xfff2e6, 0);
   private readonly ambientStars: THREE.Points;
 
   private readonly raycaster = new THREE.Raycaster();
@@ -223,6 +225,7 @@ export class BrainScene implements SceneController {
     const keyLight = new THREE.DirectionalLight(0xfff5e4, 1.65);
     keyLight.position.set(4.5, 5.5, 4.8);
     this.scene.add(keyLight);
+    this.scene.add(this.headLight, this.headLight.target);
 
     this.rimLight = new THREE.DirectionalLight(0x56c2f5, 1.25);
     this.rimLight.position.set(-5.2, 2.6, -4.4);
@@ -1039,6 +1042,16 @@ export class BrainScene implements SceneController {
     this.hemiLight.groundColor.copy(this.hemiGroundCool).lerp(this.hemiGroundWarm, rl);
     this.hemiLight.intensity = 0.72 + 0.25 * rl;
     this.rimLight.intensity = 1.25 - 0.75 * rl; // mood-tinted rim would otherwise cast blue/red onto tissue
+    // Camera-relative key light: the fixed key comes from +x, leaving the left lateral surface
+    // flat-lit. Raking light from the viewer's upper-left brings out gyri from any angle.
+    const camRight = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const camUp = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1);
+    this.headLight.position
+      .copy(this.camera.position)
+      .addScaledVector(camRight, -3.2)
+      .addScaledVector(camUp, 3.6);
+    this.headLight.target.position.copy(this.controls.target);
+    this.headLight.intensity = 0.25 + 1.15 * rl;
     this.brainRoot.updateMatrixWorld();
     this.updateProjectedLabels();
 

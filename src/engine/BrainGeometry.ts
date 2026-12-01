@@ -106,18 +106,22 @@ export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
     const tempY = (ny + 0.42) / 0.36;
     const tempLat = Math.max(0, (lat - 0.22) / 0.78);
     const temporalMask = Math.exp(-(tempZ * tempZ + tempY * tempY)) * tempLat;
-    x += side * temporalMask * 0.28;
+    x += side * temporalMask * 0.31;
     y -= temporalMask * 0.22;
-    z += temporalMask * 0.14;
+    z += temporalMask * 0.2; // temporal pole juts forward under the frontal operculum
 
     // 4. Anatomical Major Fissures & Sulci
     // Sylvian (Lateral) Fissure: angled diagonal cleft separating frontal/parietal from temporal lobe
     let sylvianIndent = 0;
-    if (lat > 0.35 && nz > -0.45 && nz < 0.65) {
-      const yLine = -0.10 - 0.26 * nz;
-      const dSyl = (ny - yLine) / 0.11;
-      const zWindow = Math.sin(Math.max(0, Math.min(1, (nz + 0.45) / 1.1)) * Math.PI);
-      sylvianIndent = Math.exp(-dSyl * dSyl) * zWindow * Math.min(1, (lat - 0.35) / 0.4);
+    if (lat > 0.25 && nz > -0.55 && nz < 0.7) {
+      // Deep, open anteriorly (stem between temporal pole and frontal lobe), then the
+      // posterior ascending ramus curves up into the parietal lobe
+      const yLine = -0.10 - 0.26 * nz + Math.max(0, -0.2 - nz) * 1.1;
+      const width = 0.1 + 0.05 * Math.max(0, nz - 0.2);
+      const dSyl = (ny - yLine) / width;
+      const zT = Math.max(0, Math.min(1, (nz + 0.55) / 1.25));
+      const zWindow = Math.pow(Math.sin(zT * Math.PI), 0.6) * (0.75 + 0.25 * zT);
+      sylvianIndent = Math.exp(-dSyl * dSyl) * zWindow * Math.min(1, (lat - 0.25) / 0.35);
     }
 
     // Central Sulcus (Rolando): separates Motor (M1) and Somatosensory (S1) cortices
@@ -183,8 +187,8 @@ export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
     ).normalize();
 
     const sulcusCarve =
-      (foldVal - 0.6) * 0.15 * medialDamp -
-      sylvianIndent * 0.17 -
+      (foldVal - 0.7) * 0.13 * medialDamp -
+      sylvianIndent * 0.24 -
       centralIndent * 0.07 -
       poIndent * 0.05 -
       secondaryIndent * 0.045;
