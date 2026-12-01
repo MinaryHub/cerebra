@@ -27,7 +27,7 @@ export const LOBE_COLORS = {
   occipital: new THREE.Color('#d8667c'),
 } as const;
 
-export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heightSegments = 180): THREE.BufferGeometry {
+export function createHemisphereGeometry(side: -1 | 1, widthSegments = 288, heightSegments = 216): THREE.BufferGeometry {
   // Dense tessellation so narrow sulci read as real grooves rather than soft dents.
   // (A coarse copy of the same surface is used as an invisible ray-picking proxy.)
   const geo = new THREE.SphereGeometry(1, widthSegments, heightSegments);
@@ -35,6 +35,8 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heig
   const count = pos.count;
   const colors = new Float32Array(count * 3);
   const lobeColors = new Float32Array(count * 3);
+  const depths = new Float32Array(count);
+  const carves = new Float32Array(count);
 
   const v = new THREE.Vector3();
 
@@ -181,27 +183,15 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heig
     );
     const medialDamp = lat < 0.04 ? 0.28 : 1.0;
 
-    const outDir = new THREE.Vector3(
-      lat < 0 ? -side * 0.25 : x,
-      y * 0.95,
-      z * 0.72
-    ).normalize();
-
     const sulcusCarve =
-      (foldVal - 0.7) * 0.13 * medialDamp -
+      (foldVal - 0.7) * 0.15 * medialDamp -
       sylvianIndent * 0.24 -
       centralIndent * 0.07 -
       poIndent * 0.05 -
       secondaryIndent * 0.045;
 
-    x += outDir.x * sulcusCarve;
-    y += outDir.y * sulcusCarve;
-    z += outDir.z * sulcusCarve;
-
-    // Keep hemispheres cleanly separated across the longitudinal fissure
-    if (side === 1 && x < 0.028) x = 0.028;
-    if (side === -1 && x > -0.028) x = -0.028;
-
+    // Carving is applied in a second pass along the true normal of this base shape
+    carves[i] = sulcusCarve;
     pos.setXYZ(i, x, y, z);
 
     // Encode anatomical curvature / ambient occlusion in vertex color
@@ -209,12 +199,7 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heig
       0,
       Math.min(1, foldVal - sylvianIndent * 0.75 - centralIndent * 0.45 - secondaryIndent * 0.4 - poIndent * 0.3)
     );
-    const cR = 0.18 + depth * 0.72;
-    const cG = 0.24 + depth * 0.70;
-    const cB = 0.34 + depth * 0.62;
-    colors[i * 3] = cR;
-    colors[i * 3 + 1] = cG;
-    colors[i * 3 + 2] = cB;
+    depths[i] = depth;
 
     // Lobe membership (boundaries follow the fissures above)
     const lobe =
@@ -230,17 +215,208 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heig
     lobeColors[i * 3 + 2] = lobe.b;
   }
 
+  // Pass 2: displace along the base surface normal (an approximate radial direction sheared
+  // the sulcal walls into plate-like ledges). Normals are welded across the sphere seam so
+  // duplicate seam vertices move identically and no crack opens.
+  const canon = weldMap(geo);
+  // A distance field creases where a point is equidistant from two sulci (the gyral crest);
+  // two rounds of mesh smoothing on the displacement round those crests off.
+  const smoothCarves = smoothScalar(geo, canon, carves, 2);
+  carves.set(smoothCarves);
+  depths.set(smoothScalar(geo, canon, depths, 1));
+  geo.computeVertexNormals();
+  weldNormals(geo, canon);
+  const nrm = geo.attributes.normal as THREE.BufferAttribute;
+  for (let i = 0; i < count; i++) {
+    const c = carves[i] * (nrm.getX(i) * side < 0 ? 0.6 : 1); // shallower on the medial wall
+    let x = pos.getX(i) + nrm.getX(i) * c;
+    const y = pos.getY(i) + nrm.getY(i) * c;
+    const z = pos.getZ(i) + nrm.getZ(i) * c;
+    // Keep hemispheres cleanly separated across the longitudinal fissure
+    if (side === 1 && x < 0.028) x = 0.028;
+    if (side === -1 && x > -0.028) x = -0.028;
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  weldNormals(geo, canon);
+
+  // Baked cavity occlusion from the actual mesh: crevices, fissures and the gaps between lobes
+  // darken in proportion to how deeply they are recessed (not just where the fold noise says).
+  const cavity = computeCavity(geo, 5);
+  for (let i = 0; i < count; i++) {
+    const ao = Math.max(0.25, Math.min(1, 1 - cavity[i] * 1.6));
+    // Crevice shading: sqrt keeps crowns and walls bright and confines the darkness to a thin
+    // line at the sulcal floor — how tightly packed gyri look on a real brain.
+    const depth = Math.sqrt(depths[i]) * ao;
+    colors[i * 3] = 0.18 + depth * 0.72;
+    colors[i * 3 + 1] = 0.24 + depth * 0.7;
+    colors[i * 3 + 2] = 0.34 + depth * 0.62;
+  }
+
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.setAttribute('lobeColor', new THREE.BufferAttribute(lobeColors, 3));
-  geo.computeVertexNormals();
   return geo;
+}
+
+/**
+ * Per-vertex concavity ("cavity map") of an indexed mesh: the umbrella-Laplacian (mean of the
+ * neighbours minus the vertex) projected on the normal and normalised by local edge length.
+ * Positive = recessed. Seam / pole duplicates are welded by position so the seam leaves no line.
+ * `blur` rounds of neighbour averaging widen fine crevice values into soft occlusion.
+ */
+/** Canonical vertex id per vertex: duplicates sharing a position (sphere seam / poles) map to one. */
+function weldMap(geo: THREE.BufferGeometry): Int32Array {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const n = pos.count;
+  const canon = new Int32Array(n);
+  const seen = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const key = `${pos.getX(i).toFixed(4)},${pos.getY(i).toFixed(4)},${pos.getZ(i).toFixed(4)}`;
+    const c = seen.get(key);
+    if (c === undefined) {
+      seen.set(key, i);
+      canon[i] = i;
+    } else {
+      canon[i] = c;
+    }
+  }
+  return canon;
+}
+
+/** Average the normals of welded duplicates so seam vertices shade and displace identically. */
+function weldNormals(geo: THREE.BufferGeometry, canon: Int32Array): void {
+  const nor = geo.attributes.normal as THREE.BufferAttribute;
+  const n = nor.count;
+  const acc = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const c = canon[i];
+    acc[c * 3] += nor.getX(i);
+    acc[c * 3 + 1] += nor.getY(i);
+    acc[c * 3 + 2] += nor.getZ(i);
+  }
+  for (let i = 0; i < n; i++) {
+    const c = canon[i];
+    const x = acc[c * 3];
+    const y = acc[c * 3 + 1];
+    const z = acc[c * 3 + 2];
+    const l = Math.hypot(x, y, z) || 1;
+    nor.setXYZ(i, x / l, y / l, z / l);
+  }
+  nor.needsUpdate = true;
+}
+
+/** Neighbour-average a per-vertex scalar over the mesh `iterations` times (seam-welded). */
+function smoothScalar(geo: THREE.BufferGeometry, canon: Int32Array, values: Float32Array, iterations: number): Float32Array {
+  const idx = geo.index!.array;
+  const n = values.length;
+  let cur = values;
+  for (let it = 0; it < iterations; it++) {
+    const acc = new Float32Array(n);
+    const num = new Float32Array(n);
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = canon[idx[t]];
+      const b = canon[idx[t + 1]];
+      const c = canon[idx[t + 2]];
+      acc[a] += cur[b] + cur[c];
+      acc[b] += cur[a] + cur[c];
+      acc[c] += cur[a] + cur[b];
+      num[a] += 2;
+      num[b] += 2;
+      num[c] += 2;
+    }
+    const next = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const k = canon[i];
+      // Half self, half neighbours: keeps sulci in place while removing kinks
+      next[i] = num[k] > 0 ? cur[k] * 0.5 + (acc[k] / num[k]) * 0.5 : cur[i];
+    }
+    cur = next;
+  }
+  return cur;
+}
+
+function computeCavity(geo: THREE.BufferGeometry, blur: number): Float32Array {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const nor = geo.attributes.normal as THREE.BufferAttribute;
+  const index = geo.index!;
+  const n = pos.count;
+  const canon = weldMap(geo);
+
+  const sum = new Float32Array(n * 3);
+  const cnt = new Float32Array(n);
+  const edge = new Float32Array(n);
+  const idx = index.array;
+  const addPair = (a: number, b: number) => {
+    const dx = pos.getX(b) - pos.getX(a);
+    const dy = pos.getY(b) - pos.getY(a);
+    const dz = pos.getZ(b) - pos.getZ(a);
+    sum[a * 3] += dx;
+    sum[a * 3 + 1] += dy;
+    sum[a * 3 + 2] += dz;
+    edge[a] += Math.sqrt(dx * dx + dy * dy + dz * dz);
+    cnt[a] += 1;
+  };
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = canon[idx[t]];
+    const b = canon[idx[t + 1]];
+    const c = canon[idx[t + 2]];
+    if (a === b || b === c || a === c) continue; // degenerate pole triangles
+    addPair(a, b);
+    addPair(a, c);
+    addPair(b, a);
+    addPair(b, c);
+    addPair(c, a);
+    addPair(c, b);
+  }
+
+  let cav = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = canon[i];
+    if (cnt[k] === 0) continue;
+    const lx = sum[k * 3] / cnt[k];
+    const ly = sum[k * 3 + 1] / cnt[k];
+    const lz = sum[k * 3 + 2] / cnt[k];
+    const meanEdge = edge[k] / cnt[k];
+    const d = lx * nor.getX(i) + ly * nor.getY(i) + lz * nor.getZ(i);
+    cav[i] = Math.max(0, d / Math.max(meanEdge, 1e-5));
+  }
+
+  // Neighbour blur (on canonical ids) so occlusion fades smoothly up the sulcal walls
+  for (let it = 0; it < blur; it++) {
+    const acc = new Float32Array(n);
+    const num = new Float32Array(n);
+    for (let t = 0; t < idx.length; t += 3) {
+      const tri = [canon[idx[t]], canon[idx[t + 1]], canon[idx[t + 2]]];
+      for (const a of tri) {
+        for (const b of tri) {
+          acc[a] += cav[b];
+          num[a] += 1;
+        }
+      }
+    }
+    const next = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const k = canon[i];
+      next[i] = num[k] > 0 ? acc[k] / num[k] : cav[i];
+    }
+    cav = next;
+  }
+  return cav;
 }
 
 /**
  * Generates an anatomically sculpted Cerebellum (two hemispheres + vermis + fine horizontal folia).
  */
+/**
+ * Object-space centre of the cerebellar folia field. Folia follow the polar angle from a
+ * vertical axis through this point, so they run as parallel transverse lines from behind and
+ * from the side; the unavoidable convergence points sit on the top (under the occipital lobe)
+ * and the underside, where they are hidden.
+ */
+export const CEREBELLUM_FOLIA_CENTER: [number, number, number] = [0, -0.05 - 1.02, -0.1 - 1.22];
+
 export function createCerebellumGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, 160, 160);
+  const geo = new THREE.SphereGeometry(1, 192, 160);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
   const v = new THREE.Vector3();
@@ -251,33 +427,46 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
     const ny = v.y;
     const nz = v.z;
 
-    // Bilobed butterfly-like transverse contour (central vermis indentation)
-    const vermisPinch = 1.0 - 0.24 * Math.exp(-(nx * nx) / 0.08);
+    // Two hemispheres joined by a narrow vermis, with the posterior cerebellar notch at the midline
+    const vermis = Math.exp(-(nx * nx) / 0.035);
+    const posterior = Math.max(0, -nz);
+    const pinch = 1.0 - vermis * (0.14 + 0.24 * posterior);
 
-    let x = nx * 1.08;
-    let y = ny * 0.56 * vermisPinch;
-    let z = nz * 0.68 * vermisPinch;
+    let x = nx * 1.12;
+    let y = ny * 0.58 * pinch;
+    let z = nz * 0.7 * pinch;
 
-    // Slightly flatter superior tentorial surface, rounder inferior lobes
+    // Hemispheres bulge inferolaterally (tonsils / biventral lobules)
+    const hemi = Math.exp(-((Math.abs(nx) - 0.55) ** 2) / 0.12);
+    y -= hemi * Math.max(0, -ny) * 0.07;
+
+    // Flatter, sloping superior (tentorial) surface
     if (ny > 0) {
-      y *= 0.85;
-      z += ny * 0.08;
+      y *= 0.8;
+      z += ny * 0.06;
     }
 
-    // Anterior indentation where cerebellum wraps around brainstem pons
+    // Anterior indentation where the cerebellum wraps around the pons
     if (nz > 0.2) {
       const notch = Math.exp(-(nx * nx) / 0.16) * (nz - 0.2);
       z -= notch * 0.35;
     }
 
-    // Characteristic fine horizontal cerebellar folia (parallel ridges)
-    const warp = 0.08 * noise3D(x * 2.5, y * 2.5, z * 2.5);
-    // Fine, tightly packed folia (thin leaves separated by narrow fissures)
-    const foliaWave = Math.sin((y + warp) * 78.0 + Math.abs(x) * 5.0);
-    const folia = Math.pow(0.5 + 0.5 * foliaWave, 0.6);
-    // Primary fissure: a deeper horizontal cleft every few folia
-    const lobular = Math.pow(0.5 + 0.5 * Math.sin((y + warp * 1.5) * 13.0), 6.0);
-    const disp = (folia - 0.6) * 0.02 - lobular * 0.016;
+    // Lobules: bands of constant polar angle from a vertical axis (same field as the fine folia
+    // drawn per-pixel in the shader) — transverse, parallel bands on the visible surfaces.
+    const warp = 0.25 * noise3D(x * 2.5, y * 2.5, z * 2.5);
+    const dxl = x * 0.7;
+    const dyl = y + 0.05;
+    const dzl = z + 0.1;
+    const polar = Math.acos(Math.max(-1, Math.min(1, dyl / (Math.hypot(dxl, dyl, dzl) || 1))));
+    const lob = 0.5 + 0.5 * Math.sin(polar * 22 + warp);
+    const fissure = Math.pow(1 - lob, 6);
+    // Deep horizontal fissure running around the lateral circumference
+    const horiz =
+      Math.exp(-(((y + 0.02) / 0.035) ** 2)) *
+      sat((Math.abs(nx) - 0.25) / 0.35) *
+      sat((0.25 - nz) / 0.4);
+    const disp = (lob - 0.5) * 0.014 - fissure * 0.018 - horiz * 0.05;
 
     const dir = new THREE.Vector3(x, y, z).normalize();
     x += dir.x * disp;
@@ -287,7 +476,7 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
     // Position nestled beneath the occipital lobes
     pos.setXYZ(i, x, y - 1.02, z - 1.22);
 
-    const shade = 0.32 + folia * 0.56 * (1 - lobular * 0.6);
+    const shade = 0.42 + 0.28 * lob * (1 - fissure * 0.4) - horiz * 0.2;
     colors[i * 3] = shade * 0.88;
     colors[i * 3 + 1] = shade * 0.92;
     colors[i * 3 + 2] = shade * 1.0;
@@ -302,7 +491,7 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
  * Generates an organic Brainstem (Midbrain -> anterior bulging Pons -> tapering Medulla).
  */
 export function createBrainstemGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.32, 0.19, 1.72, 40, 48, false);
+  const geo = new THREE.CylinderGeometry(0.32, 0.19, 1.72, 72, 72, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
   const v = new THREE.Vector3();
@@ -326,6 +515,21 @@ export function createBrainstemGeometry(): THREE.BufferGeometry {
       z += ponsEnv * 0.22 * Math.max(0, (z + 0.05) / 0.35);
     }
     x *= 1.0 + ponsEnv * 0.38;
+
+    // Medulla surface anatomy: anterior median fissure, the paired pyramids beside it,
+    // and the olives bulging further laterally (angle measured from the anterior midline)
+    const med = sat((0.44 - t) / 0.12);
+    if (med > 0) {
+      const theta = Math.atan2(x, z);
+      const at = Math.abs(theta);
+      const r0 = Math.hypot(x, z) || 1;
+      const pyramid = Math.exp(-(((at - 0.24) / 0.12) ** 2)) * 0.03;
+      const fissure = Math.exp(-((theta / 0.06) ** 2)) * 0.022;
+      const olive = Math.exp(-(((at - 0.78) / 0.17) ** 2) - ((t - 0.27) / 0.08) ** 2) * 0.05;
+      const k = 1 + ((pyramid - fissure) * med + olive) / r0;
+      x *= k;
+      z *= k;
+    }
 
     // Subtle organic curve backward as brainstem descends into spinal cord
     const curveZ = -0.34 - (1 - t) * 0.22 + ponsEnv * 0.08;
@@ -771,4 +975,67 @@ export function createVisualApparatus(): VisualApparatus {
   root.add(chiasm);
 
   return { root, eyeMeshes, materials: { sclera, iris, cornea, nerve } };
+}
+
+/**
+ * Vertebral arteries → basilar artery along the anterior pons → posterior cerebral arteries.
+ * The path is sampled from the actual anterior surface of the brainstem mesh so the vessels
+ * lie on it. Shown in the realistic tissue view.
+ */
+export function createBrainstemArteries(stem: THREE.BufferGeometry): { root: THREE.Group; material: THREE.MeshPhysicalMaterial } {
+  const pos = stem.attributes.position as THREE.BufferAttribute;
+  // Front-most z of the midline strip, per height
+  const frontZ = (y: number, xc = 0): number => {
+    let best = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      if (Math.abs(pos.getY(i) - y) < 0.03 && Math.abs(pos.getX(i) - xc) < 0.035) best = Math.max(best, pos.getZ(i));
+    }
+    return Number.isFinite(best) ? best : -0.2;
+  };
+
+  const material = new THREE.MeshPhysicalMaterial({
+    color: '#9c2530',
+    roughness: 0.35,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.2,
+    transparent: true,
+    opacity: 0,
+  });
+  const root = new THREE.Group();
+  root.name = 'BrainstemArteries';
+  const tube = (pts: THREE.Vector3[], r: number) => {
+    const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, r, 10, false), material);
+    m.renderOrder = 2;
+    root.add(m);
+  };
+
+  // Basilar artery: pontomedullary junction → top of the pons
+  const basilar: THREE.Vector3[] = [];
+  for (let y = -1.44; y <= -0.84; y += 0.06) basilar.push(new THREE.Vector3(0, y, frontZ(y) + 0.03));
+  tube(basilar, 0.035);
+  const top = basilar[basilar.length - 1];
+  const bottom = basilar[0];
+
+  for (const side of [-1, 1]) {
+    // Vertebral arteries converge from the lateral medulla
+    const vert: THREE.Vector3[] = [];
+    for (let k = 0; k <= 5; k++) {
+      const s = k / 5;
+      const y = -1.98 + s * (bottom.y + 0.02 + 1.98);
+      const x = side * (0.15 * (1 - s) + 0.012);
+      vert.push(new THREE.Vector3(x, y, frontZ(y, x) + 0.025));
+    }
+    tube(vert, 0.028);
+    // Posterior cerebral arteries wrap posterolaterally around the midbrain
+    tube(
+      [
+        top.clone(),
+        new THREE.Vector3(side * 0.16, top.y + 0.05, top.z - 0.02),
+        new THREE.Vector3(side * 0.34, top.y + 0.08, top.z - 0.16),
+        new THREE.Vector3(side * 0.42, top.y + 0.1, top.z - 0.42),
+      ],
+      0.024
+    );
+  }
+  return { root, material };
 }

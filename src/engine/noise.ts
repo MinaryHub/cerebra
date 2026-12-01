@@ -90,7 +90,8 @@ function contourDistance(x: number, y: number, z: number, f: number, ox: number,
   const gy = (noise3D(px, py + e, pz) - n) / e;
   const gz = (noise3D(px, py, pz + e) - n) / e;
   const g = Math.sqrt(gx * gx + gy * gy + gz * gz) * f; // gradient w.r.t. unscaled coords
-  return Math.abs(n) / Math.max(g, 0.35);
+  // Soft floor on the gradient (instead of a hard clamp) avoids kinks → no ledge artefacts
+  return Math.abs(n) / Math.sqrt(g * g + 0.3 * 0.3);
 }
 
 /**
@@ -110,16 +111,19 @@ export function corticalFold(x: number, y: number, z: number): number {
   const d1 = contourDistance(wx, wy, wz, 1.7, 0, 0, 0);
   // Secondary network only splits gyri that grew too wide
   const d2 = contourDistance(wx, wy, wz, 2.5, 11.3, -7.1, 5.7) * 1.3;
-  // Smooth minimum: no creases where the two sulcal networks meet
-  const k = 0.035;
-  const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (d2 - d1)) / k));
-  const d = d2 * (1 - h) + d1 * h - k * h * (1 - h);
+  // Smooth minimum: no creases where the sulcal networks meet
+  const smin = (a: number, b: number, k: number) => {
+    const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (b - a)) / k));
+    return b * (1 - h) + a * h - k * h * (1 - h);
+  };
+  const d = smin(d1, d2, 0.06);
 
   const halfWidth = 0.13;
   const t = Math.max(0, Math.min(1, d / halfWidth));
-  // Narrow rounded sulcal floor and walls, plus a gentle dome so wide gyri stay convex
-  // instead of flattening into slabs
+  // Rounded (sausage-like) gyral cross-section with a gentle dome so wide gyri stay convex.
+  // The geometry keeps valleys smooth enough for the mesh resolution; the thin-crevice look of
+  // real sulci comes from shading (see the crevice term in createHemisphereGeometry).
   const wall = Math.sin(t * Math.PI * 0.5);
-  const dome = Math.min(1, d / (halfWidth * 2.4));
-  return wall * 0.84 + dome * 0.16;
+  const dome = Math.sin(Math.min(1, d / (halfWidth * 2.2)) * Math.PI * 0.5);
+  return wall * 0.72 + dome * 0.28;
 }

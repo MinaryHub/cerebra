@@ -1,37 +1,64 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Cerebra 3D</title>
   <defs>
-    <radialGradient id="bg" cx="50%" cy="42%" r="65%">
-      <stop offset="0%" stop-color="#101a2e"/>
-      <stop offset="100%" stop-color="#05080f"/>
+    <radialGradient id="bg" cx="50%" cy="40%" r="72%">
+      <stop offset="0%" stop-color="#14223b"/>
+      <stop offset="100%" stop-color="#050910"/>
     </radialGradient>
-    <linearGradient id="gold" x1="20%" y1="30%" x2="85%" y2="75%">
+    <radialGradient id="tissue" cx="38%" cy="30%" r="80%">
+      <stop offset="0%" stop-color="#f7d9cd"/>
+      <stop offset="55%" stop-color="#e2a999"/>
+      <stop offset="100%" stop-color="#a85f55"/>
+    </radialGradient>
+    <radialGradient id="cereb" cx="45%" cy="30%" r="80%">
+      <stop offset="0%" stop-color="#e9b3a6"/>
+      <stop offset="100%" stop-color="#8e4a44"/>
+    </radialGradient>
+    <linearGradient id="stem" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#c98d80"/>
+      <stop offset="100%" stop-color="#8a5149"/>
+    </linearGradient>
+    <linearGradient id="path" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#f6dca5"/>
-      <stop offset="55%" stop-color="#d4af7a"/>
+      <stop offset="55%" stop-color="#7dd3fc"/>
       <stop offset="100%" stop-color="#38bdf8"/>
     </linearGradient>
-    <linearGradient id="cortex" x1="15%" y1="15%" x2="85%" y2="85%">
-      <stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.9"/>
-      <stop offset="100%" stop-color="#64748b" stop-opacity="0.45"/>
-    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.55"/>
+    </filter>
+    <clipPath id="cerebrumClip"><path d="M160 300 C120 300 92 276 92 238 C92 180 140 128 200 110 C248 94 312 92 360 112 C410 132 440 180 436 236 C434 270 418 296 392 306 C366 316 336 318 312 322 C280 338 236 346 200 338 C176 332 160 318 160 300 Z"/></clipPath>
+    <clipPath id="cerebClip"><path d="M292 334 C298 302 398 296 414 330 C424 362 386 386 346 382 C312 380 288 360 292 334 Z"/></clipPath>
   </defs>
-  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
-  <rect x="4" y="4" width="120" height="120" rx="24" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
-  <!-- Stylized anatomical brain silhouette -->
-  <path d="M32 62 C25 56, 26 42, 36 35 C42 25, 58 22, 70 25 C84 26, 97 35, 100 50 C103 63, 97 76, 86 80 C83 88, 72 93, 62 90 C54 90, 44 86, 39 78 C31 75, 29 68, 32 62 Z"
-        fill="#0d172a" stroke="url(#cortex)" stroke-width="2.2"/>
-  <!-- Cerebellum -->
-  <path d="M68 85 C77 84, 88 86, 91 93 C92 100, 81 104, 72 100 C66 97, 64 90, 68 85 Z"
-        fill="#0b1323" stroke="url(#cortex)" stroke-width="1.6"/>
-  <!-- Brainstem -->
-  <path d="M58 88 C61 95, 65 103, 69 109" stroke="url(#cortex)" stroke-width="3.2" stroke-linecap="round"/>
-  <!-- Luminous Limbic / Corpus Callosum Pathway -->
-  <path d="M40 58 C46 42, 72 40, 84 53 C78 63, 64 67, 50 64"
-        stroke="url(#gold)" stroke-width="3" stroke-linecap="round" fill="none"/>
-  <path d="M44 66 C56 58, 72 60, 82 68"
-        stroke="#38bdf8" stroke-width="2" stroke-linecap="round" fill="none" opacity="0.9"/>
-  <!-- Synaptic nodes -->
-  <circle cx="48" cy="54" r="3" fill="#f6dca5"/>
-  <circle cx="67" cy="48" r="2.8" fill="#f6dca5"/>
-  <circle cx="80" cy="56" r="2.6" fill="#38bdf8"/>
-  <circle cx="60" cy="64" r="2.5" fill="#38bdf8"/>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/><rect x="10" y="10" width="492" height="492" rx="103" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="3"/>
+  <g transform="translate(0.0 8.0) scale(1.0)">
+    <g filter="url(#shadow)">
+      <path d="M276 330 C286 360 294 394 300 438 C312 444 326 444 336 438 C330 398 326 362 322 328 Z" fill="url(#stem)"/>
+      <path d="M292 334 C298 302 398 296 414 330 C424 362 386 386 346 382 C312 380 288 360 292 334 Z" fill="url(#cereb)"/>
+      <path d="M160 300 C120 300 92 276 92 238 C92 180 140 128 200 110 C248 94 312 92 360 112 C410 132 440 180 436 236 C434 270 418 296 392 306 C366 316 336 318 312 322 C280 338 236 346 200 338 C176 332 160 318 160 300 Z" fill="url(#tissue)"/>
+    </g>
+    <g clip-path="url(#cerebClip)">
+
+    </g>
+    <g clip-path="url(#cerebrumClip)">
+      <path d="M160 300 C120 300 92 276 92 238 C92 180 140 128 200 110 C248 94 312 92 360 112 C410 132 440 180 436 236 C434 270 418 296 392 306 C366 316 336 318 312 322 C280 338 236 346 200 338 C176 332 160 318 160 300 Z" fill="none" stroke="#7a3631" stroke-opacity="0.35" stroke-width="18"/>
+      <path d="M160.0 300.0 C161.0 299.8 164.1 299.2 166.2 298.8 C168.3 298.5 170.4 298.3 172.4 297.8 C174.5 297.4 176.5 296.9 178.5 296.3 C180.5 295.6 182.4 294.8 184.3 293.8 C186.2 292.9 188.0 291.8 189.9 290.7 C191.8 289.6 193.6 288.4 195.5 287.4 C197.4 286.4 199.2 285.5 201.2 284.8 C203.2 284.1 205.2 283.5 207.3 283.2 C209.4 282.8 211.5 282.8 213.7 282.7 C215.8 282.7 218.0 282.8 220.2 282.8 C222.5 282.8 224.8 283.0 227.0 282.8 C229.1 282.6 231.3 282.3 233.4 281.7 C235.4 281.1 237.4 280.1 239.4 279.1 C241.3 278.1 243.2 276.7 245.0 275.4 C246.9 274.1 248.7 272.6 250.6 271.4 C252.5 270.2 254.4 269.0 256.4 268.2 C258.4 267.3 260.5 266.7 262.6 266.4 C264.8 266.0 267.0 265.9 269.3 265.9 C271.5 265.9 273.9 266.3 276.1 266.3 C278.3 266.3 280.5 266.1 282.6 265.8 C284.6 265.5 286.7 265.1 288.6 264.4 C290.6 263.8 292.4 262.8 294.2 261.8 C296.0 260.8 297.7 259.4 299.4 258.2 C301.1 256.9 302.7 255.4 304.4 254.1 C306.1 252.8 307.9 251.4 309.5 250.4 C311.1 249.4 312.5 249.3 314.1 248.2 C315.6 247.2 317.2 245.3 318.8 243.9 C320.5 242.6 322.4 241.4 324.1 240.2 C325.9 238.9 327.7 237.7 329.4 236.4 C331.1 235.1 332.8 233.7 334.3 232.2 C335.8 230.7 337.2 229.1 338.5 227.4 C339.8 225.7 341.4 222.9 342.0 222.0" fill="none" stroke="#6b2b2c" stroke-opacity="0.75" stroke-width="11" stroke-linecap="round"/>
+      <path d="M270.0 100.0 C269.3 101.0 266.8 103.8 265.9 105.8 C265.1 107.8 264.6 109.8 264.8 112.0 C265.1 114.2 266.3 116.5 267.3 118.8 C268.3 121.1 270.1 123.5 270.8 125.8 C271.5 128.0 272.1 130.3 271.5 132.3 C271.0 134.3 269.3 136.2 267.4 138.1 C265.6 139.9 262.4 141.6 260.2 143.3 C258.1 145.0 255.6 146.6 254.4 148.5 C253.3 150.4 253.0 152.5 253.6 154.8 C254.2 157.1 256.4 159.7 258.1 162.2 C259.8 164.7 262.6 167.5 263.9 169.9 C265.2 172.3 266.2 174.7 265.8 176.8 C265.4 178.8 263.6 180.6 261.4 182.4 C259.3 184.1 255.6 185.6 253.0 187.2 C250.4 188.8 247.2 190.4 245.7 192.2 C244.2 194.1 243.6 196.2 244.0 198.4 C244.3 200.7 246.3 203.2 247.8 205.6 C249.4 208.1 252.1 210.7 253.4 213.1 C254.8 215.5 256.0 217.9 255.9 220.0 C255.8 222.2 254.5 224.1 252.9 225.9 C251.3 227.7 248.4 229.3 246.4 231.1 C244.3 232.8 241.8 234.5 240.5 236.4 C239.1 238.2 238.5 240.3 238.4 242.4 C238.3 244.5 239.3 246.9 239.9 249.1 C240.5 251.4 242.0 253.8 242.0 255.9 C242.0 258.1 240.3 261.0 240.0 262.0" fill="none" stroke="#6b2b2c" stroke-opacity="0.75" stroke-width="11" stroke-linecap="round"/>
+
+    </g>
+    <path d="M160 300 C120 300 92 276 92 238 C92 180 140 128 200 110 C248 94 312 92 360 112 C410 132 440 180 436 236 C434 270 418 296 392 306 C366 316 336 318 312 322 C280 338 236 346 200 338 C176 332 160 318 160 300 Z" fill="none" stroke="#ffe3d8" stroke-opacity="0.35" stroke-width="2"/>
+    <!-- Neural pathway: occipital (vision) → thalamus → prefrontal -->
+    <path d="M424 254 C380 214 330 236 274 226 C220 216 176 168 126 188" fill="none" stroke="#38bdf8" stroke-opacity="1" stroke-width="28" stroke-linecap="round" filter="url(#glow)"/>
+    <path d="M424 254 C380 214 330 236 274 226 C220 216 176 168 126 188" fill="none" stroke="#7dd3fc" stroke-opacity="0.9" stroke-width="16" stroke-linecap="round" filter="url(#glow)"/>
+    <path d="M424 254 C380 214 330 236 274 226 C220 216 176 168 126 188" fill="none" stroke="url(#path)" stroke-width="11" stroke-linecap="round"/>
+    <circle cx="424" cy="254" r="20" fill="#7dd3fc" filter="url(#glow)"/>
+    <circle cx="424" cy="254" r="8" fill="#ffffff"/>
+    <circle cx="274" cy="226" r="20" fill="#e0f2fe" filter="url(#glow)"/>
+    <circle cx="274" cy="226" r="8" fill="#ffffff"/>
+    <circle cx="126" cy="188" r="20" fill="#f6dca5" filter="url(#glow)"/>
+    <circle cx="126" cy="188" r="8" fill="#ffffff"/>
+  </g>
 </svg>
+

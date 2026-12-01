@@ -10,6 +10,8 @@ import {
   createHemisphereGeometry,
   createSubcorticalStructures,
   createVisualApparatus,
+  createBrainstemArteries,
+  CEREBELLUM_FOLIA_CENTER,
   type SubcorticalMeshes,
   type VisualApparatus,
 } from './BrainGeometry';
@@ -115,6 +117,8 @@ export class BrainScene implements SceneController {
   private readonly subcorticalRegionMeshes: Map<string, THREE.Mesh[]>;
   private readonly pathways: NeuralPathwaySystem;
   private readonly visual: VisualApparatus;
+  /** Basilar / vertebral / posterior cerebral arteries (realistic tissue view only). */
+  private readonly arteries: { root: THREE.Group; material: THREE.MeshPhysicalMaterial };
   private eyeOpacityGoal = 0.92;
 
   private readonly leftMat: THREE.MeshPhysicalMaterial;
@@ -262,8 +266,11 @@ export class BrainScene implements SceneController {
     this.brainRoot.add(this.coreLight);
 
     // 5. Build High-Resolution Anatomical Brain Meshes
-    const leftGeo = createHemisphereGeometry(-1);
-    const rightGeo = createHemisphereGeometry(1);
+    // Touch devices get a lighter cortex mesh (≈40% fewer vertices → faster boot and render)
+    const touch = window.matchMedia('(pointer: coarse)').matches;
+    const [wSeg, hSeg] = touch ? [224, 168] : [288, 216];
+    const leftGeo = createHemisphereGeometry(-1, wSeg, hSeg);
+    const rightGeo = createHemisphereGeometry(1, wSeg, hSeg);
 
     const makeCortexMat = () =>
       new THREE.MeshPhysicalMaterial({
@@ -402,14 +409,15 @@ export class BrainScene implements SceneController {
       });
     }
     applyTissueShader(this.cerebellumMat, this.tissue, {
-      crownMin: 0.28,
-      crownMax: 0.77,
+      crownMin: 0.26,
+      crownMax: 0.7,
       vessels: true,
       lobes: false,
       highlights: false,
       gyrusColor: '#e7b9ac',
       sulcusColor: '#7a3a37',
       cacheKey: 'cerebellum',
+      foliaCenter: CEREBELLUM_FOLIA_CENTER,
     });
     applyTissueShader(this.brainstemMat, this.tissue, {
       crownMin: 0.38,
@@ -420,6 +428,7 @@ export class BrainScene implements SceneController {
       gyrusColor: '#ead6ca',
       sulcusColor: '#a07a6e',
       cacheKey: 'brainstem',
+      ponsY: [-1.44, -0.86],
     });
 
     // Subcortical Limbic System
@@ -432,9 +441,11 @@ export class BrainScene implements SceneController {
 
     // Eyes + optic nerves / chiasm / tracts (the vision pathway now starts at the retina)
     this.visual = createVisualApparatus();
+    this.arteries = createBrainstemArteries(this.brainstem.geometry);
 
     this.brainRoot.add(
       this.visual.root,
+      this.arteries.root,
       subData.root,
       this.pathways.root,
       this.cerebellum,
@@ -1141,6 +1152,8 @@ export class BrainScene implements SceneController {
     this.hemiLight.color.copy(this.hemiSkyCool).lerp(this.hemiSkyWarm, rl);
     this.hemiLight.groundColor.copy(this.hemiGroundCool).lerp(this.hemiGroundWarm, rl);
     this.hemiLight.intensity = 0.72 + 0.25 * rl;
+    this.arteries.material.opacity = rl;
+    this.arteries.root.visible = rl > 0.02;
     this.rimLight.intensity = 1.25 - 0.75 * rl; // mood-tinted rim would otherwise cast blue/red onto tissue
     // Camera-relative key light: the fixed key comes from +x, leaving the left lateral surface
     // flat-lit. Raking light from the viewer's upper-left brings out gyri from any angle.
