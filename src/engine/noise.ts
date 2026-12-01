@@ -86,16 +86,17 @@ export function corticalFold(x: number, y: number, z: number): number {
   const wz = z + 0.42 * noise3D(x * 0.95 + 1.4, y * 0.95 + 3.9, z * 0.95 + 4.3);
 
   // Smooth differentiable valley using sqrt(n^2 + eps) so sulci never crease jaggedly
-  const n1 = noise3D(wx * 2.05, wy * 2.05, wz * 2.05);
-  const smoothAbs1 = Math.sqrt(n1 * n1 + 0.032) - Math.sqrt(0.032);
-  const gyrus1 = 1.0 - Math.min(1.0, smoothAbs1 * 1.65);
+  // Narrow sulcal valleys (small eps) between broad gyral crowns, at a gyral pitch close to anatomy
+  const n1 = noise3D(wx * 2.6, wy * 2.6, wz * 2.6);
+  const smoothAbs1 = Math.sqrt(n1 * n1 + 0.012) - Math.sqrt(0.012);
+  const gyrus1 = 1.0 - Math.min(1.0, smoothAbs1 * 2.1);
 
   // Broad undulating secondary folds
-  const n2 = noise3D(wx * 3.4 + 11.3, wy * 3.4 - 7.1, wz * 3.4 + 5.7);
-  const smoothAbs2 = Math.sqrt(n2 * n2 + 0.045) - Math.sqrt(0.045);
-  const gyrus2 = 1.0 - Math.min(1.0, smoothAbs2 * 1.55);
+  const n2 = noise3D(wx * 4.4 + 11.3, wy * 4.4 - 7.1, wz * 4.4 + 5.7);
+  const smoothAbs2 = Math.sqrt(n2 * n2 + 0.03) - Math.sqrt(0.03);
+  const gyrus2 = 1.0 - Math.min(1.0, smoothAbs2 * 1.7);
 
-  const combined = gyrus1 * 0.78 + gyrus2 * 0.22;
+  const combined = gyrus1 * 0.72 + gyrus2 * 0.28;
   // Plump rounded crown curve (steep valleys, broad pillowy crowns)
   const t = Math.max(0, Math.min(1, (combined - 0.12) / 0.88));
   return Math.pow(t * t * (3 - 2 * t), 0.75);

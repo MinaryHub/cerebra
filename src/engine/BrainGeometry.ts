@@ -17,11 +17,23 @@ export interface SubcorticalMeshes {
  * with realistic lobar proportions, Sylvian fissure, central sulcus, temporal lobe bulge,
  * flat medial wall along the longitudinal fissure, and domain-warped cortical gyri/sulci.
  */
+const sat = (v: number) => Math.max(0, Math.min(1, v));
+
+/** Muted textbook lobe palette: frontal / parietal / temporal / occipital. */
+export const LOBE_COLORS = {
+  frontal: new THREE.Color('#5d86e8'),
+  parietal: new THREE.Color('#e3b84f'),
+  temporal: new THREE.Color('#4fb886'),
+  occipital: new THREE.Color('#d8667c'),
+} as const;
+
 export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, 112, 84);
+  // Dense tessellation so narrow sulci read as real grooves rather than soft dents
+  const geo = new THREE.SphereGeometry(1, 240, 180);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const count = pos.count;
   const colors = new Float32Array(count * 3);
+  const lobeColors = new Float32Array(count * 3);
 
   const v = new THREE.Vector3();
 
@@ -125,8 +137,43 @@ export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
       poIndent = Math.exp(-dPO * dPO) * Math.max(0, ny) * 0.55;
     }
 
+    // 4b. Gyral orientation field. Real gyri are not isotropic blobs: frontal and temporal gyri
+    // run antero-posteriorly, the pre/postcentral gyri run dorso-ventrally along the central sulcus.
+    const zCen = -0.06 + (0.65 - ny) * 0.32;
+    const ySyl = -0.10 - 0.26 * nz;
+    const zPOl = -0.62 + (0.5 - ny) * 0.18;
+    const wTemporal = sat((ySyl - ny) / 0.12) * sat((nz + 0.6) / 0.2);
+    const wCentral = Math.exp(-(((nz - zCen) / 0.17) ** 2)) * sat((ny - ySyl) / 0.15);
+    const wFrontal = sat((nz - zCen - 0.1) / 0.2) * (1 - wTemporal);
+    const sy = 1 + 0.35 * wFrontal + 0.4 * wTemporal - 0.25 * wCentral;
+    const sz = 1 - 0.25 * wFrontal - 0.3 * wTemporal + 0.45 * wCentral;
+
+    // 4c. Named secondary sulci on the lateral convexity (shallower than the primary fissures)
+    let secondaryIndent = 0;
+    if (lat > 0.28) {
+      const latW = sat((lat - 0.28) / 0.3);
+      const groove = (d: number, width: number) => Math.exp(-((d / width) ** 2));
+      // Superior temporal sulcus — parallel to and below the Sylvian fissure
+      secondaryIndent += groove(ny - (ySyl - 0.25), 0.06) * wTemporal * sat((0.6 - nz) / 0.3);
+      // Superior & inferior frontal sulci — horizontal grooves splitting the frontal gyri
+      secondaryIndent += groove(ny - (0.56 - 0.12 * nz), 0.055) * wFrontal * 0.9;
+      secondaryIndent += groove(ny - (0.16 - 0.18 * nz), 0.055) * wFrontal * 0.8;
+      // Precentral & postcentral sulci — bracketing the motor and sensory strips
+      const strip = sat((ny - ySyl - 0.05) / 0.15);
+      secondaryIndent += groove(nz - (zCen + 0.15), 0.045) * strip * 0.85;
+      secondaryIndent += groove(nz - (zCen - 0.14), 0.045) * strip * 0.75;
+      // Intraparietal sulcus — between the superior and inferior parietal lobules
+      const parietalZone = sat((zCen - 0.14 - nz) / 0.1) * sat((nz - zPOl) / 0.12);
+      secondaryIndent += groove(ny - (0.46 + 0.12 * nz), 0.05) * parietalZone * 0.85;
+      secondaryIndent *= latW;
+    }
+
     // 5. Realistic Gyri & Sulci Convolution via Smooth Domain-Warped 3D Folding
-    const foldVal = corticalFold(x * 1.05 + side * 0.17, y * 1.05, z * 1.05);
+    const foldVal = corticalFold(
+      x * 1.05 + side * 0.17,
+      y * 1.05 * sy,
+      z * 1.05 * sz
+    );
     const medialDamp = lat < 0.04 ? 0.28 : 1.0;
 
     const outDir = new THREE.Vector3(
@@ -136,10 +183,11 @@ export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
     ).normalize();
 
     const sulcusCarve =
-      (foldVal - 0.52) * 0.092 * medialDamp -
-      sylvianIndent * 0.15 -
-      centralIndent * 0.055 -
-      poIndent * 0.042;
+      (foldVal - 0.6) * 0.15 * medialDamp -
+      sylvianIndent * 0.17 -
+      centralIndent * 0.07 -
+      poIndent * 0.05 -
+      secondaryIndent * 0.045;
 
     x += outDir.x * sulcusCarve;
     y += outDir.y * sulcusCarve;
@@ -152,16 +200,33 @@ export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
     pos.setXYZ(i, x, y, z);
 
     // Encode anatomical curvature / ambient occlusion in vertex color
-    const depth = Math.max(0, Math.min(1, foldVal - sylvianIndent * 0.65 - centralIndent * 0.3));
+    const depth = Math.max(
+      0,
+      Math.min(1, foldVal - sylvianIndent * 0.75 - centralIndent * 0.45 - secondaryIndent * 0.4 - poIndent * 0.3)
+    );
     const cR = 0.18 + depth * 0.72;
     const cG = 0.24 + depth * 0.70;
     const cB = 0.34 + depth * 0.62;
     colors[i * 3] = cR;
     colors[i * 3 + 1] = cG;
     colors[i * 3 + 2] = cB;
+
+    // Lobe membership (boundaries follow the fissures above)
+    const lobe =
+      nz < zPOl
+        ? LOBE_COLORS.occipital
+        : ny < ySyl && nz > -0.6
+          ? LOBE_COLORS.temporal
+          : nz > zCen
+            ? LOBE_COLORS.frontal
+            : LOBE_COLORS.parietal;
+    lobeColors[i * 3] = lobe.r;
+    lobeColors[i * 3 + 1] = lobe.g;
+    lobeColors[i * 3 + 2] = lobe.b;
   }
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('lobeColor', new THREE.BufferAttribute(lobeColors, 3));
   geo.computeVertexNormals();
   return geo;
 }
@@ -170,7 +235,7 @@ export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
  * Generates an anatomically sculpted Cerebellum (two hemispheres + vermis + fine horizontal folia).
  */
 export function createCerebellumGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, 72, 54);
+  const geo = new THREE.SphereGeometry(1, 160, 160);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
   const v = new THREE.Vector3();
@@ -202,9 +267,12 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
 
     // Characteristic fine horizontal cerebellar folia (parallel ridges)
     const warp = 0.08 * noise3D(x * 2.5, y * 2.5, z * 2.5);
-    const foliaWave = Math.sin((y + warp) * 34.0 + Math.abs(x) * 3.5);
-    const folia = 0.5 + 0.5 * foliaWave;
-    const disp = (folia - 0.5) * 0.036;
+    // Fine, tightly packed folia (thin leaves separated by narrow fissures)
+    const foliaWave = Math.sin((y + warp) * 78.0 + Math.abs(x) * 5.0);
+    const folia = Math.pow(0.5 + 0.5 * foliaWave, 0.6);
+    // Primary fissure: a deeper horizontal cleft every few folia
+    const lobular = Math.pow(0.5 + 0.5 * Math.sin((y + warp * 1.5) * 13.0), 6.0);
+    const disp = (folia - 0.6) * 0.02 - lobular * 0.016;
 
     const dir = new THREE.Vector3(x, y, z).normalize();
     x += dir.x * disp;
@@ -214,7 +282,7 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
     // Position nestled beneath the occipital lobes
     pos.setXYZ(i, x, y - 1.02, z - 1.22);
 
-    const shade = 0.32 + folia * 0.56;
+    const shade = 0.32 + folia * 0.56 * (1 - lobular * 0.6);
     colors[i * 3] = shade * 0.88;
     colors[i * 3 + 1] = shade * 0.92;
     colors[i * 3 + 2] = shade * 1.0;

@@ -44,6 +44,14 @@
         <div id="labels-layer" aria-hidden="true"></div>
         <!-- Subtle Vignette & Atmospheric Overlay -->
         <div id="emotion-atmosphere" aria-hidden="true"></div>
+        <!-- Shown only when WebGL is unavailable or the GPU context is lost -->
+        <div id="webgl-notice" class="webgl-notice hidden" role="status">
+          <div class="webgl-notice-title">3D 뷰를 표시할 수 없습니다</div>
+          <p class="webgl-notice-body">
+            이 브라우저 또는 기기에서 WebGL을 사용할 수 없습니다. 브라우저 설정에서 하드웨어 가속을 켜거나
+            최신 Chrome·Safari·Edge·Firefox에서 열어 주세요. 좌측 목록과 상세 정보는 그대로 탐색할 수 있습니다.
+          </p>
+        </div>
       </div>
 
       <!-- Top Header Bar -->
@@ -59,6 +67,8 @@
         <nav class="mode-nav" role="tablist" aria-label="탐색 모드">
           <button
             id="tab-anatomy"
+            type="button"
+            aria-controls="left-rail"
             class="mode-tab"
             role="tab"
             data-mode="anatomy"
@@ -69,6 +79,8 @@
           </button>
           <button
             id="tab-pathways"
+            type="button"
+            aria-controls="left-rail"
             class="mode-tab active"
             role="tab"
             data-mode="pathways"
@@ -79,6 +91,8 @@
           </button>
           <button
             id="tab-emotions"
+            type="button"
+            aria-controls="left-rail"
             class="mode-tab"
             role="tab"
             data-mode="emotions"
@@ -91,13 +105,39 @@
 
         <div class="header-actions">
           <button
+            id="btn-tour"
+            type="button"
+            class="icon-btn"
+            title="가이드 투어: 감각에서 감정까지 자동 재생"
+            aria-label="가이드 투어 시작/중지"
+            aria-pressed="false"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <polygon points="10,8.5 16,12 10,15.5" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+          <button
+            id="btn-share"
+            type="button"
+            class="icon-btn"
+            title="현재 장면 링크 복사"
+            aria-label="현재 장면 링크 복사"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5" />
+              <path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5" />
+            </svg>
+          </button>
+          <button
             id="btn-sound"
+            type="button"
             class="icon-btn"
             title="신경 공명 사운드스케이프 켜기/끄기"
             aria-label="사운드 켜기/끄기"
             aria-pressed="false"
           >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
               <path d="M11 5L6 9H2v6h4l5 4V5z" />
               <line class="sound-off-mark" x1="22" y1="9" x2="16" y2="15" />
               <line class="sound-off-mark" x1="16" y1="9" x2="22" y2="15" />
@@ -107,12 +147,13 @@
           </button>
           <button
             id="btn-toggle-panels"
+            type="button"
             class="icon-btn"
             title="관찰 모드 (UI 숨기기/보이기)"
             aria-label="관찰 모드 전환"
             aria-pressed="false"
           >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
               <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" />
               <circle cx="12" cy="12" r="3" />
             </svg>
@@ -131,22 +172,40 @@
 
       <!-- Right Scientific & Poetic Inspector -->
       <aside id="right-inspector" class="floating-panel right-inspector" aria-label="신경과학 상세 정보">
+        <!-- Mobile bottom-sheet handle (hidden on wider screens) -->
+        <button
+          id="sheet-toggle"
+          type="button"
+          class="sheet-handle"
+          aria-expanded="false"
+          aria-controls="inspector-content"
+        >
+          <span class="sheet-grabber" aria-hidden="true"></span>
+          <span class="sheet-summary">
+            <span id="sheet-title" class="sheet-title"></span>
+            <span id="sheet-live" class="sheet-live"></span>
+          </span>
+          <svg class="sheet-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polyline points="6 15 12 9 18 15" />
+          </svg>
+          <span class="visually-hidden">상세 정보 펼치기/접기</span>
+        </button>
         <div id="inspector-content" class="inspector-scroll"></div>
       </aside>
 
       <!-- Bottom Interactive Control Dock -->
       <footer class="bottom-dock" aria-label="3D 뷰어 컨트롤">
         <div class="dock-group view-modes" role="group" aria-label="3D 렌더링 스타일">
-          <button id="view-translucent" class="dock-btn active" data-view="translucent">
+          <button id="view-translucent" type="button" class="dock-btn active" data-view="translucent" aria-pressed="true">
             투시 피질
           </button>
-          <button id="view-split" class="dock-btn" data-view="split">
+          <button id="view-split" type="button" class="dock-btn" data-view="split" aria-pressed="false">
             반구 절개
           </button>
-          <button id="view-connectome" class="dock-btn" data-view="connectome">
+          <button id="view-connectome" type="button" class="dock-btn" data-view="connectome" aria-pressed="false">
             커넥톰
           </button>
-          <button id="view-cortex" class="dock-btn" data-view="cortex">
+          <button id="view-cortex" type="button" class="dock-btn" data-view="cortex" aria-pressed="false">
             외피 해부
           </button>
         </div>
@@ -154,33 +213,58 @@
         <div class="dock-divider" aria-hidden="true"></div>
 
         <div class="dock-group playback-controls">
-          <button id="btn-play-pause" class="dock-icon-btn" title="애니메이션 재생/일시정지" aria-label="재생/일시정지">
-            <svg id="icon-pause" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+          <button id="btn-play-pause" type="button" class="dock-icon-btn" title="애니메이션 일시정지" aria-label="애니메이션 일시정지">
+            <svg id="icon-pause" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
               <rect x="6" y="5" width="4" height="14" rx="1" />
               <rect x="14" y="5" width="4" height="14" rx="1" />
             </svg>
-            <svg id="icon-play" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+            <svg id="icon-play" class="hidden" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
               <polygon points="7,5 19,12 7,19" />
             </svg>
           </button>
 
           <label class="speed-control" title="신경전달 속도">
             <span class="speed-label">속도</span>
-            <input id="speed-slider" type="range" min="0.3" max="2.2" step="0.1" value="1.0" />
+            <input id="speed-slider" type="range" aria-label="신경전달 속도" min="0.3" max="2.2" step="0.1" value="1.0" />
             <span id="speed-value" class="speed-val">1.0×</span>
           </label>
 
-          <button id="btn-labels" class="dock-btn active" title="3D 해부학 라벨 표시">
+          <button id="btn-lobes" type="button" class="dock-btn" title="대뇌 엽(전두·두정·측두·후두) 색상 구분" aria-pressed="false">
+            엽 구분
+          </button>
+          <button id="btn-labels" type="button" class="dock-btn active" title="3D 해부학 라벨 표시" aria-pressed="true">
             라벨
           </button>
-          <button id="btn-autorotate" class="dock-btn active" title="자동 회전">
+          <button id="btn-autorotate" type="button" class="dock-btn active" title="자동 회전" aria-pressed="true">
             회전
           </button>
-          <button id="btn-reset-cam" class="dock-btn" title="카메라 시점 초기화">
+          <button id="btn-reset-cam" type="button" class="dock-btn" title="카메라 시점 초기화">
             초기화
           </button>
         </div>
       </footer>
+
+      <!-- Guided tour progress bar -->
+      <div id="tour-bar" class="tour-bar hidden" role="region" aria-label="가이드 투어">
+        <span id="tour-step" class="tour-step"></span>
+        <span class="tour-text">
+          <span id="tour-title" class="tour-title"></span>
+          <span id="tour-caption" class="tour-caption"></span>
+        </span>
+        <button id="tour-prev" type="button" class="tour-btn" aria-label="이전 투어 장면">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="16,5 6,12 16,19" /></svg>
+        </button>
+        <button id="tour-next" type="button" class="tour-btn" aria-label="다음 투어 장면">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="8,5 18,12 8,19" /></svg>
+        </button>
+        <button id="tour-stop" type="button" class="tour-btn" aria-label="투어 종료">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+        <span class="tour-progress" aria-hidden="true"><span id="tour-progress-fill"></span></span>
+      </div>
+
+      <!-- Transient status toast (e.g. link copied) -->
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
       <!-- Hover Tooltip for 3D Region Picking -->
       <div id="region-tooltip" class="region-tooltip hidden" role="tooltip">
