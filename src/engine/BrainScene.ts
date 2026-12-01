@@ -34,6 +34,8 @@ export interface SceneController {
   setSpeed(multiplier: number): void;
   /** Tint the cortex by lobe (frontal / parietal / temporal / occipital). */
   setLobeColors(on: boolean): void;
+  /** Drop idle motion (breathing float, dust drift, particle swirl) for prefers-reduced-motion. */
+  setReducedMotion(reduce: boolean): void;
   /** Jump the cascade to the start of a stage. */
   seekStage(index: number): void;
   /** Jump the cascade to a simulated time (ms since stimulus onset). */
@@ -123,6 +125,7 @@ export class BrainScene implements SceneController {
   /** Shared by cortex, cerebellum and brainstem tissue shaders. */
   private readonly tissue = createTissueUniforms();
   private realismGoal = 0;
+  private reducedMotion = false;
   private lobeGoal = 0;
 
   private readonly coreLight: THREE.PointLight;
@@ -851,6 +854,11 @@ export class BrainScene implements SceneController {
     m.nerve.emissiveIntensity += ((live ? 0.35 + 0.25 * pulse : active ? 0.1 : 0) - m.nerve.emissiveIntensity) * 0.1;
   }
 
+  public setReducedMotion(reduce: boolean): void {
+    this.reducedMotion = reduce;
+    this.pathways.setMotionScale(reduce ? 0.25 : 1);
+  }
+
   public setLobeColors(on: boolean): void {
     this.lobeGoal = on ? 1 : 0;
   }
@@ -1046,8 +1054,8 @@ export class BrainScene implements SceneController {
     const elapsed = this.clock.elapsedTime;
 
     // Subtle living breath float
-    this.brainRoot.position.y = Math.sin(elapsed * 0.9) * 0.04;
-    this.ambientStars.rotation.y = elapsed * 0.012;
+    this.brainRoot.position.y = this.reducedMotion ? 0 : Math.sin(elapsed * 0.9) * 0.04;
+    if (!this.reducedMotion) this.ambientStars.rotation.y = elapsed * 0.012;
 
     // Smooth hemisphere split-cutaway interpolation
     const splitGoal = this.viewStyle === 'split' ? 1 : 0;

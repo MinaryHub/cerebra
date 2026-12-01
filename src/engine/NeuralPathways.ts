@@ -109,6 +109,7 @@ export class NeuralPathwaySystem {
   }[] = [];
   private splitOffset = 0;
   private connectomeIntensity = 1;
+  private motionScale = 1;
 
   private primaryColor = new THREE.Color('#38bdf8');
   private secondaryColor = new THREE.Color('#e8c47a');
@@ -570,6 +571,11 @@ export class NeuralPathwaySystem {
   }
 
   /** Right-hemisphere pull-out distance in the split view (0 when closed). */
+  /** Scales neurotransmitter particle displacement (reduced for prefers-reduced-motion). */
+  public setMotionScale(k: number): void {
+    this.motionScale = k;
+  }
+
   public setSplitOffset(dx: number): void {
     this.splitOffset = dx;
     splitUniform.value = dx;
@@ -745,7 +751,8 @@ export class NeuralPathwaySystem {
         oz = Math.sin(tAnim * 0.7 + phase * 1.2) * 0.05;
       }
 
-      pPos.setXYZ(i, bx + ox, by + oy, bz + oz);
+      const ms = this.motionScale;
+      pPos.setXYZ(i, bx + ox * ms, by + oy * ms, bz + oz * ms);
     }
     pPos.needsUpdate = true;
 

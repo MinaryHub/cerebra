@@ -120,7 +120,8 @@
             id="btn-tour"
             type="button"
             class="icon-btn"
-            title="가이드 투어: 감각에서 감정까지 자동 재생"
+            title="가이드 투어: 감각에서 감정까지 자동 재생 (T)"
+            aria-keyshortcuts="T"
             aria-label="가이드 투어 시작/중지"
             aria-pressed="false"
           >
@@ -141,11 +142,13 @@
               <path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5" />
             </svg>
           </button>
+          <span class="sound-wrap">
           <button
             id="btn-sound"
             type="button"
             class="icon-btn"
-            title="신경 공명 사운드스케이프 켜기/끄기"
+            title="신경 공명 사운드스케이프 켜기/끄기 (M)"
+            aria-keyshortcuts="M"
             aria-label="사운드 켜기/끄기"
             aria-pressed="false"
           >
@@ -157,6 +160,11 @@
               <path class="sound-on-mark" d="M19.07 4.93a10 10 0 0 1 0 14.14" />
             </svg>
           </button>
+          <label class="volume-pop hidden" title="사운드 볼륨">
+            <span class="visually-hidden">사운드 볼륨</span>
+            <input id="volume-slider" type="range" min="0" max="1" step="0.05" value="0.7" />
+          </label>
+          </span>
           <button
             id="btn-toggle-panels"
             type="button"
@@ -208,16 +216,16 @@
       <!-- Bottom Interactive Control Dock -->
       <footer class="bottom-dock" aria-label="3D 뷰어 컨트롤">
         <div class="dock-group view-modes" role="group" aria-label="3D 렌더링 스타일">
-          <button id="view-translucent" type="button" class="dock-btn active" data-view="translucent" aria-pressed="true">
+          <button id="view-translucent" type="button" title="단축키 1" aria-keyshortcuts="1" class="dock-btn active" data-view="translucent" aria-pressed="true">
             투시 피질
           </button>
-          <button id="view-split" type="button" class="dock-btn" data-view="split" aria-pressed="false">
+          <button id="view-split" type="button" title="단축키 2" aria-keyshortcuts="2" class="dock-btn" data-view="split" aria-pressed="false">
             반구 절개
           </button>
-          <button id="view-connectome" type="button" class="dock-btn" data-view="connectome" aria-pressed="false">
+          <button id="view-connectome" type="button" title="단축키 3" aria-keyshortcuts="3" class="dock-btn" data-view="connectome" aria-pressed="false">
             커넥톰
           </button>
-          <button id="view-cortex" type="button" class="dock-btn" data-view="cortex" aria-pressed="false">
+          <button id="view-cortex" type="button" title="단축키 4" aria-keyshortcuts="4" class="dock-btn" data-view="cortex" aria-pressed="false">
             외피 해부
           </button>
         </div>
@@ -241,16 +249,16 @@
             <span id="speed-value" class="speed-val">1.0×</span>
           </label>
 
-          <button id="btn-lobes" type="button" class="dock-btn" title="대뇌 엽(전두·두정·측두·후두) 색상 구분" aria-pressed="false">
+          <button id="btn-lobes" type="button" class="dock-btn" title="대뇌 엽(전두·두정·측두·후두) 색상 구분 (O)" aria-keyshortcuts="O" aria-pressed="false">
             엽 구분
           </button>
-          <button id="btn-labels" type="button" class="dock-btn active" title="3D 해부학 라벨 표시" aria-pressed="true">
+          <button id="btn-labels" type="button" class="dock-btn active" title="3D 해부학 라벨 표시 (L)" aria-keyshortcuts="L" aria-pressed="true">
             라벨
           </button>
-          <button id="btn-autorotate" type="button" class="dock-btn active" title="자동 회전" aria-pressed="true">
+          <button id="btn-autorotate" type="button" class="dock-btn active" title="자동 회전 (A)" aria-keyshortcuts="A" aria-pressed="true">
             회전
           </button>
-          <button id="btn-reset-cam" type="button" class="dock-btn" title="카메라 시점 초기화">
+          <button id="btn-reset-cam" type="button" class="dock-btn" title="카메라 시점 초기화 (R)" aria-keyshortcuts="R">
             초기화
           </button>
         </div>
