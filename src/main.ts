@@ -724,6 +724,7 @@ class CerebraApp {
       { key: 'limbic', label: '변연계 · Limbic System' },
       { key: 'subcortical', label: '심부 피질하 · Subcortical' },
       { key: 'hindbrain', label: '후뇌 · Cerebellum & Brainstem' },
+      { key: 'sensory', label: '감각 기관 · Sense Organs' },
     ];
 
     this.leftList.innerHTML = groups
