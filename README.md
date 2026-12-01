@@ -92,12 +92,13 @@
 ### 04. 4가지 3D 시각화 모드
 - **투시 피질 (Translucent)**: 유리처럼 투명한 대뇌 피질 너머 심부 변연계와 신경 펄스 관찰
 - **반구 절개 (Split)**: 우반구가 부드럽게 열리며 뇌량·시상·해마·편도체의 내측 구조를 온전히 노출
-- **커넥톰 (Connectome)**: 70여 개의 백질 섬유 다발과 활성 회로를 DTI 트랙토그래피 스타일로 감상
+- **커넥톰 (Connectome)**: 뇌량·방사관·궁상속·하전두후두속·대상속·시방사 등 주요 백질 다발을 따라 그린 약 1,300개의 섬유를 실제 확산 MRI처럼 방향별 색(좌우=빨강, 앞뒤=초록, 위아래=파랑)으로 표현하고, 섬유를 따라 빛이 흐릅니다
 - **외피 해부 (Cortex)**: 살아있는 뇌 조직처럼 렌더링 — 분홍빛 이랑, 깊은 고랑의 음영, 표면 혈관, 촉촉한 광택. 주요 고랑(중심·실비우스·상측두·전두·두정내 고랑)과 방향성 있는 이랑을 절차적으로 조형하고, 활성 피질 영역은 표면에서 빛납니다. **엽 구분** 토글로 전두·두정·측두·후두엽을 색으로 구분할 수 있습니다.
 
 ### 05. 탐색 · 학습 도구
 - **실제 지연 시간 타임라인**: 각 단계의 길이가 실제 신경 전도 지연(ms)에 비례하며, `t = 65 ms · 슬로모션 ×40`처럼 경과 시간을 표시합니다. 단계 클릭(해당 단계로 이동 후 정지), ◀ ▶ 버튼, 막대 드래그로 시점을 자유롭게 이동합니다.
 - **가이드 투어**: 감각 → 기억 → 판단 → 희노애락 9개 장면을 한 사이클씩 자동 재생합니다.
+- **신경 신호 연출**: 신호가 다음 영역에 도달하는 순간 충격파 고리와 불꽃이 터지고, 활동전위 펄스는 혜성처럼 꼬리를 끕니다. 배경은 감정 색에 물드는 성운과 반짝이는 별입니다.
 - **감정 비교**: 두 감정의 신경전달물질·뇌파·심박·관여 부위를 나란히 비교합니다.
 - **장면 링크 공유**: 주소창이 항상 현재 장면(모드·항목·뷰·엽 구분·비교 대상)을 담고 있어, 링크 버튼 한 번으로 그대로 공유됩니다.
 - **키보드**: `Space` 재생/정지, `←/→` 단계 이동, `1`–`4` 뷰 전환, `L` 라벨, `A` 자동 회전, `R` 시점 초기화, `O` 엽 구분, `M` 사운드, `T` 가이드 투어. 상단 탭은 화살표 키로 전환. 시스템의 '동작 줄이기' 설정을 따르면 자동 회전과 흔들림 효과가 꺼집니다.
@@ -109,7 +110,7 @@
 
 ## 기술 스택 (Tech Stack)
 
-- **3D Graphics**: Three.js (Procedural Anatomical Geometry, Custom Fresnel Glass Shader, UnrealBloomPass, OrbitControls)
+- **3D Graphics**: Three.js (Procedural Anatomical Geometry, Custom Fresnel/Iridescent Glass & Tissue Shaders, DTI-style Tractography, UnrealBloomPass, Cinematic Grade Pass, OrbitControls)
 - **Language & Build**: TypeScript, Vite 8
 - **Styling**: Vanilla CSS (Glassmorphism, Responsive Layout)
 - **Audio & Telemetry**: Native Web Audio API, HTML5 Canvas 2D Real-time EEG Oscilloscope
