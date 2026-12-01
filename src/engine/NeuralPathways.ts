@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '../data/neuroscience';
 import { CascadeClock, type CascadeState } from './CascadeClock';
+import { Tractography } from './Tractography';
 
 interface ActiveTractVisual {
   curve: THREE.CatmullRomCurve3;
@@ -98,7 +99,7 @@ export class NeuralPathwaySystem {
 
   private activeTracts: ActiveTractVisual[] = [];
   private beacons = new Map<string, RegionBeacon>();
-  private ambientFibers: THREE.Line[] = [];
+  private tractography!: Tractography;
   private ambientPulses: {
     curve: THREE.CatmullRomCurve3;
     sprite: THREE.Sprite;
@@ -192,130 +193,12 @@ export class NeuralPathwaySystem {
   }
 
   /**
-   * Creates 74 organic white-matter DTI-inspired connectome fiber tracts inside the brain
-   * (commissural corpus callosum fans, longitudinal fasciculi, corona radiata, cerebellar tracts).
+   * DTI-style tractography: several hundred streamlines along the major white-matter bundles,
+   * coloured by fibre direction, with light flowing along them (see Tractography).
    */
   private buildAmbientConnectome(): void {
-    const fiberPairs: [Vec3Tuple, Vec3Tuple, Vec3Tuple][] = [];
-
-    // 1. Transcallosal commissural fibers connecting left & right hemispheres through corpus callosum
-    const zSteps = [-0.85, -0.58, -0.32, -0.06, 0.22, 0.48, 0.74, 0.96];
-    for (const z of zSteps) {
-      const yArch = 0.36 - Math.abs(z) * 0.16;
-      const spreadX = 1.05 - Math.abs(z) * 0.25;
-      const endY = 0.78 - Math.abs(z) * 0.28;
-      fiberPairs.push([
-        [-spreadX, endY, z * 1.35],
-        [spreadX, endY, z * 1.35],
-        [0, yArch, z * 0.85],
-      ]);
-      // Lateral projection fan
-      fiberPairs.push([
-        [-spreadX * 1.15, 0.18, z * 1.15],
-        [spreadX * 1.15, 0.18, z * 1.15],
-        [0, yArch + 0.08, z * 0.82],
-      ]);
-    }
-
-    // 2. Bilateral intra-hemispheric association tracts (SLF, ILF, Uncinate, Cingulum, Corona Radiata)
-    for (const side of [-1, 1] as const) {
-      // Superior Longitudinal Fasciculus (Frontal <-> Parietal/Occipital)
-      for (let k = 0; k < 4; k++) {
-        const yOff = 0.22 + k * 0.20;
-        const xOff = side * (0.62 + (3 - k) * 0.14);
-        fiberPairs.push([
-          [side * (0.48 + k * 0.08), yOff - 0.1, 1.48 - k * 0.12],
-          [side * (0.45 + k * 0.09), yOff - 0.15, -1.56 + k * 0.12],
-          [xOff, yOff + 0.36, -0.05],
-        ]);
-      }
-
-      // Inferior Longitudinal & Uncinate Fasciculus (Temporal <-> Occipital & Frontal)
-      fiberPairs.push([
-        [side * 0.44, -0.08, -1.72],
-        [side * 1.15, -0.42, 0.46],
-        [side * 1.06, -0.35, -0.62],
-      ]);
-      fiberPairs.push([
-        [side * 1.02, -0.44, 0.56],
-        [side * 0.52, -0.18, 1.46],
-        [side * 0.76, -0.22, 1.06],
-      ]);
-
-      // Corona Radiata (Brainstem/Thalamus fanning up to entire cortex)
-      const crownTargets: Vec3Tuple[] = [
-        [side * 0.62, 1.16, 0.68],
-        [side * 0.86, 1.16, 0.14],
-        [side * 0.88, 1.12, -0.32],
-        [side * 0.78, 0.94, -0.96],
-        [side * 0.42, 0.24, -1.78],
-        [side * 1.24, -0.08, -0.18],
-      ];
-      for (const tgt of crownTargets) {
-        fiberPairs.push([
-          [side * 0.12, -1.18, -0.36],
-          tgt,
-          [side * 0.36, 0.08, tgt[2] * 0.3],
-        ]);
-      }
-
-      // Cerebellar peduncle arcs
-      fiberPairs.push([
-        [side * 0.14, -0.98, -0.38],
-        [side * 0.68, -1.04, -1.34],
-        [side * 0.48, -0.96, -0.92],
-      ]);
-    }
-
-    fiberPairs.forEach(([from, to, ctrl], idx) => {
-      const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(...from),
-        new THREE.Vector3(...ctrl),
-        new THREE.Vector3(...to),
-      ]);
-      const pts = curve.getPoints(32);
-      const geo = new THREE.BufferGeometry().setFromPoints(pts);
-      // Callosal / right-hemisphere fibre ends ride along with the split right hemisphere
-      const wFrom = from[0] > 0.3 ? 1 : 0;
-      const wTo = to[0] > 0.3 ? 1 : 0;
-      const shift = new Float32Array(pts.length);
-      for (let k = 0; k < pts.length; k++) shift[k] = wFrom + (wTo - wFrom) * smooth01(k / (pts.length - 1));
-      geo.setAttribute('aShift', new THREE.BufferAttribute(shift, 1));
-      const mat = new THREE.LineBasicMaterial({
-        color: idx % 3 === 0 ? 0x6ec3e8 : 0x94a9c9,
-        transparent: true,
-        opacity: 0.14,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      patchSplitMaterial(mat);
-      const line = new THREE.Line(geo, mat);
-      this.ambientFibers.push(line);
-      this.connectomeGroup.add(line);
-
-      // Subtle background neural firing sparks on every 3rd fiber
-      if (idx % 3 === 0) {
-        const sMat = new THREE.SpriteMaterial({
-          map: this.sparkTexture,
-          color: idx % 6 === 0 ? 0xe8c47a : 0x38bdf8,
-          transparent: true,
-          opacity: 0.48,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        const sprite = new THREE.Sprite(sMat);
-        sprite.scale.setScalar(0.11);
-        this.connectomeGroup.add(sprite);
-        this.ambientPulses.push({
-          curve,
-          sprite,
-          speed: 0.14 + (idx % 5) * 0.035,
-          offset: (idx * 0.173) % 1,
-          wFrom,
-          wTo,
-        });
-      }
-    });
+    this.tractography = new Tractography(splitUniform);
+    this.connectomeGroup.add(this.tractography.object);
   }
 
   /**
@@ -394,9 +277,8 @@ export class NeuralPathwaySystem {
   /** Ambient fibres are dimmed while an active circuit is shown, so they don't compete with it. */
   private applyConnectomeOpacity(): void {
     const k = this.connectomeIntensity * (this.activeTracts.length > 0 ? 0.55 : 1);
-    for (const line of this.ambientFibers) {
-      (line.material as THREE.LineBasicMaterial).opacity = 0.22 * k;
-    }
+    // Tractography is the star of the connectome view and a quiet halo elsewhere
+    this.tractography.setIntensity(Math.min(1.6, 0.42 * k));
     for (const p of this.ambientPulses) {
       (p.sprite.material as THREE.SpriteMaterial).opacity = Math.min(0.92, 0.58 * k);
     }
@@ -607,7 +489,8 @@ export class NeuralPathwaySystem {
     }
     const cascade = this.clock.getState();
 
-    // 1. Ambient connectome pulses
+    // 1. Ambient connectome: light flowing along the tractography fibres
+    this.tractography.update(elapsed * (0.35 + 0.65 * this.motionScale));
     const pt = new THREE.Vector3();
     for (const ap of this.ambientPulses) {
       const u = (elapsed * ap.speed * 0.45 + ap.offset) % 1;
