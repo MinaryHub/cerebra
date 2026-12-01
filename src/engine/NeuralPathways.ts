@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '../data/neuroscience';
+import { CascadeClock, type CascadeState } from './CascadeClock';
 
 interface ActiveTractVisual {
   curve: THREE.CatmullRomCurve3;
@@ -68,6 +69,7 @@ export class NeuralPathwaySystem {
   private maxStage = 3;
   private emotionMotionMode: 'flow' | 'rise' | 'surge' | 'drift' | 'harmony' = 'flow';
   private simTime = 0;
+  private readonly clock = new CascadeClock();
 
   constructor() {
     this.root.name = 'NeuralPathwaySystem';
@@ -339,8 +341,10 @@ export class NeuralPathwaySystem {
     color: string;
     secondaryColor: string;
     motionMode?: 'flow' | 'rise' | 'surge' | 'drift' | 'harmony';
+    stageTimesMs?: number[];
   }): void {
     this.clearActiveCircuit();
+    this.clock.configure(config.stageTimesMs, config.stageRegions.length);
 
     this.primaryColor = new THREE.Color(config.color);
     this.secondaryColor = new THREE.Color(config.secondaryColor);
@@ -443,6 +447,7 @@ export class NeuralPathwaySystem {
     this.activeRegionIds.clear();
     this.stageRegions = [];
     this.emotionMotionMode = 'flow';
+    this.clock.configure(undefined, 0);
 
     if (regionId) {
       this.activeRegionIds.add(regionId);
@@ -478,9 +483,17 @@ export class NeuralPathwaySystem {
     this.activeTracts = [];
   }
 
+  public seekStage(index: number): void {
+    this.clock.seekStage(index);
+  }
+
+  public seekMs(tMs: number): void {
+    this.clock.seekMs(tMs);
+  }
+
   /**
-   * Advances neural pulse propagation, returns the currently highlighted stage index (0..N-1)
-   * so the UI timeline synchronizes live with the 3D electrical signal wave!
+   * Advances neural pulse propagation and returns the cascade state (live stage, simulated ms)
+   * so the UI timeline synchronizes with the 3D electrical signal wave.
    */
   public update(
     dt: number,
@@ -489,10 +502,12 @@ export class NeuralPathwaySystem {
     playing: boolean,
     selectedRegionId: string | null,
     hoveredRegionId: string | null
-  ): number {
+  ): CascadeState {
     if (playing) {
       this.simTime += dt * speedMultiplier;
+      this.clock.advance(dt * speedMultiplier);
     }
+    const cascade = this.clock.getState();
 
     // 1. Ambient connectome pulses
     const pt = new THREE.Vector3();
@@ -502,17 +517,13 @@ export class NeuralPathwaySystem {
       ap.sprite.position.copy(pt);
     }
 
-    // 2. Staged pathway / emotion wave cycle
-    const stageCount = Math.max(1, this.stageRegions.length);
-    const cycleDuration = stageCount * 1.45; // seconds per full cascade
-    const cyclePos = (this.simTime % cycleDuration) / 1.45; // 0 .. stageCount
-    const currentStage = Math.min(stageCount - 1, Math.floor(cyclePos));
+    // 2. Staged pathway / emotion wave: stage lengths follow real conduction latencies
+    const currentStage = cascade.stageIndex;
 
     for (const tract of this.activeTracts) {
       // Smooth wave prominence when the cascade reaches this tract's stage
-      const stageDist = Math.abs(cyclePos - (tract.stageIndex + 0.5));
-      const wrapDist = Math.min(stageDist, Math.abs(stageDist - stageCount));
-      const prominence = Math.exp(-wrapDist * wrapDist * 1.15);
+      const stageDist = Math.abs(cascade.stagePos - (tract.stageIndex + 0.5));
+      const prominence = Math.exp(-stageDist * stageDist * 1.15);
 
       tract.tubeMat.opacity = 0.24 + 0.62 * prominence;
 
@@ -633,6 +644,6 @@ export class NeuralPathwaySystem {
     }
     pPos.needsUpdate = true;
 
-    return currentStage;
+    return cascade;
   }
 }

@@ -13,6 +13,7 @@ export class EEGOscilloscope {
   private color = '#38bdf8';
   private secondaryColor = '#e8c47a';
   private playing = true;
+  private speed = 1;
   private lastTime = performance.now();
 
   public attach(canvas: HTMLCanvasElement): void {
@@ -46,6 +47,11 @@ export class EEGOscilloscope {
     this.playing = playing;
   }
 
+  /** Follows the dock speed slider so the trace stays in step with the 3D cascade. */
+  public setSpeed(multiplier: number): void {
+    this.speed = multiplier;
+  }
+
   private resize(): void {
     if (!this.canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -65,7 +71,7 @@ export class EEGOscilloscope {
 
     if (!this.canvas || !this.ctx) return;
     if (this.playing) {
-      this.phase += dt * (1.8 + this.hz * 0.14);
+      this.phase += dt * (1.8 + this.hz * 0.14) * this.speed;
     }
 
     this.resize();

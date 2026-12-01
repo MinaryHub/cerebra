@@ -12,6 +12,7 @@ import {
   type SubcorticalMeshes,
 } from './BrainGeometry';
 import { NeuralPathwaySystem } from './NeuralPathways';
+import type { CascadeState } from './CascadeClock';
 import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '../data/neuroscience';
 
 export type ViewStyle = 'translucent' | 'split' | 'connectome' | 'cortex';
@@ -28,6 +29,20 @@ export interface SceneController {
   setAutoRotate(enabled: boolean): void;
   setPlaying(playing: boolean): void;
   setSpeed(multiplier: number): void;
+  /** Jump the cascade to the start of a stage. */
+  seekStage(index: number): void;
+  /** Jump the cascade to a simulated time (ms since stimulus onset). */
+  seekMs(tMs: number): void;
+  /** Re-measure the free area between UI panels (after panels show/hide). */
+  relayout(): void;
+}
+
+/** Unobstructed part of the viewport (pixel edges, relative to the viewport container). */
+export interface SafeArea {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
 }
 
 export interface CircuitConfig {
@@ -39,12 +54,32 @@ export interface CircuitConfig {
   motionMode?: 'flow' | 'rise' | 'surge' | 'drift' | 'harmony';
   cameraPos?: Vec3Tuple;
   cameraTarget?: Vec3Tuple;
+  /** Cumulative real conduction latency of each stage (ms); drives stage durations. */
+  stageTimesMs?: number[];
+}
+
+/** Desktop reference: viewport height / short side of the free area at 1440×900 with both panels. */
+const FIT_REFERENCE = 900 / 762;
+/** Preset camera offsets in the data are authored ~1.58× closer than the framing we want. */
+const PRESET_DISTANCE_SCALE = 1.58;
+const LABEL_GAP = 4;
+
+interface LabelPlacement {
+  el: HTMLButtonElement;
+  regionId: string;
+  x: number;
+  y: number;
+  priority: number;
 }
 
 export interface SceneCallbacks {
   onRegionSelect: (regionId: string) => void;
   onRegionHover: (regionId: string | null, x: number, y: number) => void;
   onStageChange: (stageIndex: number) => void;
+  /** Called every frame with the cascade clock (simulated ms, live stage). */
+  onTimeline?: (state: CascadeState) => void;
+  /** Free area between floating panels; the brain is centred and fitted inside it. */
+  getSafeArea?: () => SafeArea;
 }
 
 export class BrainScene implements SceneController {
@@ -84,6 +119,16 @@ export class BrainScene implements SceneController {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2(-99, -99);
   private readonly labelElements = new Map<string, HTMLButtonElement>();
+  private readonly labelSizes = new Map<string, { w: number; h: number }>();
+  private readonly labelShift = new Map<string, number>();
+  private stageRegions: string[] = [];
+  private liveStageRegion: string | null = null;
+
+  // Panel-aware framing: projection centre follows the free area, distance fits its short side
+  private safeArea: SafeArea = { left: 0, right: 0, top: 0, bottom: 0 };
+  private fitScale = 1;
+  private viewOffsetCur = { x: 0, y: 0 };
+  private viewOffsetGoal = { x: 0, y: 0 };
 
   private viewStyle: ViewStyle = 'translucent';
   private showLabels = true;
@@ -325,6 +370,9 @@ export class BrainScene implements SceneController {
 
     // 7. Create 3D Projected Label Pins
     this.initLabelElements();
+    this.measureSafeArea();
+    this.viewOffsetCur = { ...this.viewOffsetGoal };
+    this.applyViewOffset();
     this.bindEvents();
     this.applyViewStyle('translucent');
     this.animate();
@@ -375,6 +423,64 @@ export class BrainScene implements SceneController {
       this.labelsLayer.appendChild(btn);
       this.labelElements.set(region.id, btn);
     }
+    this.measureLabels();
+    // Web fonts change label widths once loaded
+    void document.fonts?.ready.then(() => this.measureLabels());
+  }
+
+  private measureLabels(): void {
+    for (const [id, el] of this.labelElements) {
+      this.labelSizes.set(id, { w: el.offsetWidth || 90, h: el.offsetHeight || 24 });
+    }
+  }
+
+  /* ---------- Panel-aware framing ---------- */
+
+  private measureSafeArea(): void {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const raw = this.callbacks.getSafeArea?.() ?? { left: 0, right: w, top: 0, bottom: h };
+    // Guard against degenerate layouts (tiny windows): never let the free area collapse
+    const left = Math.max(0, Math.min(raw.left, w * 0.45));
+    const right = Math.min(w, Math.max(raw.right, w * 0.55));
+    const top = Math.max(0, Math.min(raw.top, h * 0.45));
+    const bottom = Math.min(h, Math.max(raw.bottom, h * 0.55));
+    this.safeArea = { left, right, top, bottom };
+    this.fitScale = h / Math.max(120, Math.min(right - left, bottom - top)) / FIT_REFERENCE;
+    this.viewOffsetGoal = { x: w / 2 - (left + right) / 2, y: h / 2 - (top + bottom) / 2 };
+    this.controls.maxDistance = Math.max(13.5, 13.5 * this.fitScale);
+  }
+
+  private applyViewOffset(): void {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camera.setViewOffset(w, h, this.viewOffsetCur.x, this.viewOffsetCur.y, w, h);
+  }
+
+  /**
+   * Re-measure the free area. The camera distance is rescaled by how much the free area changed,
+   * so the brain keeps the same apparent size relative to the space it has.
+   */
+  public relayout(immediate = false): void {
+    const prevFit = this.fitScale;
+    this.measureSafeArea();
+    const ratio = this.fitScale / prevFit;
+    if (Math.abs(ratio - 1) > 0.01) {
+      const target = this.camGoalTarget ?? this.controls.target;
+      const from = this.camGoalPos ?? this.camera.position;
+      const next = target.clone().add(from.clone().sub(target).multiplyScalar(ratio));
+      if (immediate) {
+        this.camera.position.copy(next);
+        if (this.camGoalPos) this.camGoalPos.copy(next);
+      } else {
+        this.camGoalPos = next;
+        this.camGoalTarget = target.clone();
+      }
+    }
+    if (immediate) {
+      this.viewOffsetCur = { ...this.viewOffsetGoal };
+      this.applyViewOffset();
+    }
   }
 
   private bindEvents(): void {
@@ -390,10 +496,10 @@ export class BrainScene implements SceneController {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
     this.composer.setSize(w, h);
     this.bloomPass.setSize(w, h);
+    this.relayout(true); // also refreshes the view offset + projection matrix
   };
 
   private getPickableObjects(): THREE.Object3D[] {
@@ -525,6 +631,8 @@ export class BrainScene implements SceneController {
 
   public setCircuit(config: CircuitConfig): void {
     this.selectedRegionId = null;
+    this.stageRegions = config.stageRegions;
+    this.liveStageRegion = config.stageRegions[0] ?? null;
     this.activeRegionIds = new Set(config.activeRegions);
     this.targetCoreColor = new THREE.Color(config.color);
     this.lastReportedStage = -1;
@@ -540,6 +648,8 @@ export class BrainScene implements SceneController {
     const reg = REGION_MAP.get(regionId);
     if (!reg) return;
     this.selectedRegionId = regionId;
+    this.stageRegions = [];
+    this.liveStageRegion = null;
     this.activeRegionIds = new Set([regionId]);
     this.targetCoreColor = new THREE.Color(reg.color);
     this.pathways.setSelectedRegionOnly(regionId);
@@ -554,8 +664,8 @@ export class BrainScene implements SceneController {
   public flyTo(pos: Vec3Tuple, target: Vec3Tuple, immediate = false): void {
     const tgt = new THREE.Vector3(...target);
     const rawPos = new THREE.Vector3(...pos);
-    // Pull camera cleanly back so the entire sculpted 3D brain fits with generous space between side panels
-    const offset = rawPos.clone().sub(tgt).multiplyScalar(1.58);
+    // Pull the camera back so the whole brain fits the free area between the panels (fitScale)
+    const offset = rawPos.clone().sub(tgt).multiplyScalar(PRESET_DISTANCE_SCALE * this.fitScale);
     const scaledPos = tgt.clone().add(offset);
 
     if (immediate) {
@@ -603,6 +713,14 @@ export class BrainScene implements SceneController {
     this.speedMultiplier = multiplier;
   }
 
+  public seekStage(index: number): void {
+    this.pathways.seekStage(index);
+  }
+
+  public seekMs(tMs: number): void {
+    this.pathways.seekMs(tMs);
+  }
+
   private updateSubcorticalEmissive(elapsed: number): void {
     const pulse = 0.5 + 0.5 * Math.sin(elapsed * 3.0);
     for (const [regionId, meshes] of this.subcorticalRegionMeshes.entries()) {
@@ -623,17 +741,36 @@ export class BrainScene implements SceneController {
     ccMat.opacity += (ccTargetOp - ccMat.opacity) * 0.09;
   }
 
+  private labelPriority(regionId: string): number {
+    if (regionId === this.selectedRegionId) return 0;
+    if (regionId === this.hoveredRegionId) return 1;
+    if (regionId === this.liveStageRegion) return 2;
+    if (this.activeRegionIds.has(regionId)) return 3;
+    return 4;
+  }
+
+  /**
+   * Projects region labels to screen space and lays them out without overlaps:
+   * higher-priority labels (selected > hovered > live stage > active) are placed first;
+   * a colliding label is lifted one or two rows with a leader line to its anchor,
+   * and hidden only if no free slot exists.
+   */
   private updateProjectedLabels(): void {
     if (!this.showLabels) return;
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
     const proj = new THREE.Vector3();
+    const toPoint = new THREE.Vector3();
     const camDir = new THREE.Vector3();
     this.camera.getWorldDirection(camDir);
 
-    const isImmersive = document.body.classList.contains('immersive-mode');
-    const minX = !isImmersive && width >= 1020 ? 312 : 24;
-    const maxX = !isImmersive && width >= 1020 ? width - 384 : width - 24;
+    const { left, right, top, bottom } = this.safeArea;
+    const minX = left + 16;
+    const maxX = (right || width) - 16;
+    const minY = top + 16;
+    const maxY = (bottom || height) - 12;
+
+    const candidates: LabelPlacement[] = [];
 
     for (const region of BRAIN_REGIONS) {
       const el = this.labelElements.get(region.id);
@@ -650,6 +787,10 @@ export class BrainScene implements SceneController {
         (this.activeRegionIds.size === 0 &&
           ['pfc', 'v1', 's1', 'hippocampus', 'amygdala', 'cerebellum'].includes(region.id));
 
+      el.classList.toggle('is-selected', isSelected);
+      el.classList.toggle('is-active', isActive && !isSelected);
+      el.classList.toggle('is-live', region.id === this.liveStageRegion && !isSelected);
+
       if (!shouldShow) {
         el.classList.remove('visible');
         continue;
@@ -658,7 +799,7 @@ export class BrainScene implements SceneController {
       proj.set(region.position[0], region.position[1], region.position[2]);
       proj.applyMatrix4(this.brainRoot.matrixWorld);
 
-      const toPoint = proj.clone().sub(this.camera.position);
+      toPoint.copy(proj).sub(this.camera.position);
       if (toPoint.dot(camDir) < 0) {
         el.classList.remove('visible');
         continue;
@@ -668,15 +809,53 @@ export class BrainScene implements SceneController {
       const x = (proj.x * 0.5 + 0.5) * width;
       const y = (-proj.y * 0.5 + 0.5) * height;
 
-      if (x < minX || x > maxX || y < 74 || y > height - 86) {
+      if (x < minX || x > maxX || y < minY || y > maxY) {
         el.classList.remove('visible');
         continue;
       }
 
-      el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -135%)`;
-      el.classList.add('visible');
-      el.classList.toggle('is-selected', isSelected);
-      el.classList.toggle('is-active', isActive && !isSelected);
+      candidates.push({ el, regionId: region.id, x, y, priority: this.labelPriority(region.id) });
+    }
+
+    candidates.sort((a, b) => a.priority - b.priority);
+    const placed: { l: number; t: number; r: number; b: number }[] = [];
+    const overlaps = (l: number, t: number, r: number, b: number) =>
+      placed.some((p) => l < p.r + LABEL_GAP && r > p.l - LABEL_GAP && t < p.b + LABEL_GAP && b > p.t - LABEL_GAP);
+
+    for (const c of candidates) {
+      const size = this.labelSizes.get(c.regionId) ?? { w: 90, h: 24 };
+      const row = size.h + LABEL_GAP;
+      const l = c.x - size.w / 2;
+      const r = c.x + size.w / 2;
+      const baseTop = c.y - size.h * 1.35;
+      // Try the previous slot first so labels don't flicker between rows while rotating
+      const prev = this.labelShift.get(c.regionId) ?? 0;
+      const shifts = [...new Set([prev, 0, row, row * 2])];
+
+      let shift: number | null = null;
+      for (const sft of shifts) {
+        const t = baseTop - sft;
+        if (t < top + 4) continue;
+        if (!overlaps(l, t, r, t + size.h)) {
+          shift = sft;
+          break;
+        }
+      }
+      if (shift === null && c.priority <= 1) shift = 0; // never hide the selected / hovered label
+
+      if (shift === null) {
+        c.el.classList.remove('visible');
+        this.labelShift.delete(c.regionId);
+        continue;
+      }
+
+      const t = baseTop - shift;
+      placed.push({ l, t, r, b: t + size.h });
+      this.labelShift.set(c.regionId, shift);
+      c.el.style.transform = `translate3d(${l.toFixed(1)}px, ${t.toFixed(1)}px, 0)`;
+      c.el.style.setProperty('--leader', `${(shift + size.h * 0.35 - 2).toFixed(1)}px`);
+      c.el.classList.toggle('has-leader', shift > 0);
+      c.el.classList.add('visible');
     }
   }
 
@@ -717,11 +896,20 @@ export class BrainScene implements SceneController {
       }
     }
 
+    // Ease the projection centre toward the middle of the free area (e.g. after hiding panels)
+    const dx = this.viewOffsetGoal.x - this.viewOffsetCur.x;
+    const dy = this.viewOffsetGoal.y - this.viewOffsetCur.y;
+    if (Math.abs(dx) > 0.25 || Math.abs(dy) > 0.25) {
+      this.viewOffsetCur.x += dx * 0.12;
+      this.viewOffsetCur.y += dy * 0.12;
+      this.applyViewOffset();
+    }
+
     this.controls.autoRotate = this.autoRotate && !this.camGoalPos;
     this.controls.update();
 
     // Update neural pulses & subcortical glows
-    const currentStage = this.pathways.update(
+    const cascade = this.pathways.update(
       dt,
       elapsed,
       this.speedMultiplier,
@@ -729,10 +917,12 @@ export class BrainScene implements SceneController {
       this.selectedRegionId,
       this.hoveredRegionId
     );
-    if (currentStage !== this.lastReportedStage) {
-      this.lastReportedStage = currentStage;
-      this.callbacks.onStageChange(currentStage);
+    if (cascade.stageIndex !== this.lastReportedStage) {
+      this.lastReportedStage = cascade.stageIndex;
+      this.liveStageRegion = this.stageRegions[cascade.stageIndex] ?? null;
+      this.callbacks.onStageChange(cascade.stageIndex);
     }
+    this.callbacks.onTimeline?.(cascade);
 
     this.updateSubcorticalEmissive(elapsed);
     this.brainRoot.updateMatrixWorld();
