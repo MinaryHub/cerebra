@@ -50,6 +50,7 @@ class CerebraApp {
   private autoRotate = true;
   private liveStageIndex = 0;
   private liveStageLabels: string[] = [];
+  private lastChimedStage = -1;
   private viewStyle: ViewStyle = 'translucent';
   private lobes = false;
   private compareEmotionId: string | null = null;
@@ -89,6 +90,7 @@ class CerebraApp {
     this.scene = this.createScene(viewport, canvas, labelsLayer);
 
     this.bindControls();
+    this.applyReducedMotion(); // after bindControls: it toggles the auto-rotate button
 
     // Support URL hash presets (great for sharing specific views & screenshots!)
     this.applyInitialStateFromHash();
@@ -164,6 +166,20 @@ class CerebraApp {
       area.right = this.inspector.offsetLeft - 8;
     }
     return area;
+  }
+
+  /**
+   * prefers-reduced-motion: start without auto-rotation, and let the scene drop its idle
+   * motion (breathing float, drifting dust, large particle swirls). Follows live changes.
+   */
+  private applyReducedMotion(): void {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const apply = (reduce: boolean) => {
+      this.scene.setReducedMotion(reduce);
+      if (reduce && this.autoRotate) document.getElementById('btn-autorotate')?.click();
+    };
+    apply(mq.matches);
+    mq.addEventListener('change', (e) => apply(e.matches));
   }
 
   private static supportsWebGL2(): boolean {
@@ -380,6 +396,15 @@ class CerebraApp {
       } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && this.stageCount > 0) {
         e.preventDefault();
         this.stepStage(e.key === 'ArrowRight' ? 1 : -1);
+      } else {
+        // Single-key shortcuts (also shown in each control's tooltip / aria-keyshortcuts)
+        const views: Record<string, ViewStyle> = { '1': 'translucent', '2': 'split', '3': 'connectome', '4': 'cortex' };
+        const buttons: Record<string, string> = { l: 'btn-labels', a: 'btn-autorotate', r: 'btn-reset-cam', o: 'btn-lobes', m: 'btn-sound', t: 'btn-tour' };
+        const key = e.key.toLowerCase();
+        if (views[key]) this.setViewStyle(views[key]);
+        else if (buttons[key]) document.getElementById(buttons[key])?.click();
+        else return;
+        e.preventDefault();
       }
     });
 
@@ -449,10 +474,12 @@ class CerebraApp {
     soundBtn.addEventListener('click', () => {
       const on = this.sound.toggle();
       soundBtn.setAttribute('aria-pressed', String(on));
-      if (on) {
-        this.sound.setMood(this.mode === 'emotions' ? this.activeEmotionId : 'default');
-      }
+      volumePop.classList.toggle('hidden', !on);
+      if (on) this.sound.setMood(this.currentMoodKey());
     });
+    const volumePop = document.querySelector<HTMLElement>('.volume-pop')!;
+    const volumeSlider = document.getElementById('volume-slider') as HTMLInputElement;
+    volumeSlider.addEventListener('input', () => this.sound.setVolume(parseFloat(volumeSlider.value)));
 
     // Immersive Observation Mode Toggle
     const panelsBtn = document.getElementById('btn-toggle-panels')!;
@@ -485,7 +512,7 @@ class CerebraApp {
     });
 
     if (mode === 'anatomy') {
-      this.leftKicker.textContent = 'ANATOMICAL ATLAS · 18 REGIONS';
+      this.leftKicker.textContent = `ANATOMICAL ATLAS · ${BRAIN_REGIONS.length} REGIONS`;
       this.leftTitle.textContent = '대뇌 · 변연계 · 심부 구조';
       this.atmosphere.style.boxShadow = 'none';
       this.sound.setMood('default');
@@ -495,7 +522,6 @@ class CerebraApp {
       this.leftKicker.textContent = 'NEURAL PATHWAYS';
       this.leftTitle.textContent = '감각 · 기억 · 판단 회로';
       this.atmosphere.style.boxShadow = 'none';
-      this.sound.setMood('default');
       this.renderPathwayList();
       this.selectPathway(this.activePathwayId);
     } else {
@@ -504,6 +530,10 @@ class CerebraApp {
       this.renderEmotionList();
       this.selectEmotion(this.activeEmotionId);
     }
+  }
+
+  private currentMoodKey(): string {
+    return this.mode === 'emotions' ? this.activeEmotionId : this.mode === 'pathways' ? this.activePathwayId : 'default';
   }
 
   private handleDirectRegionSelect(regionId: string): void {
@@ -551,6 +581,17 @@ class CerebraApp {
         el.removeAttribute('aria-current');
       }
     });
+    if (stageIdx !== this.lastChimedStage) {
+      this.lastChimedStage = stageIdx;
+      if (this.playing && this.stageCount > 0) this.sound.chime(stageIdx);
+    }
+    // Emotion neurochemistry builds up as the cascade unfolds, peaking at the final stage
+    if (this.mode === 'emotions' && this.stageCount > 0) {
+      const k = 0.45 + 0.55 * ((stageIdx + 1) / this.stageCount);
+      this.inspectorContent.querySelectorAll<HTMLElement>('.nt-fill').forEach((bar) => {
+        bar.style.width = `${(Number(bar.dataset.level) * k).toFixed(1)}%`;
+      });
+    }
     this.inspectorContent.querySelectorAll<HTMLElement>('.tl-seg').forEach((seg, idx) => {
       seg.classList.toggle('is-live', idx === stageIdx);
       seg.classList.toggle('is-past', idx < stageIdx);
@@ -700,6 +741,7 @@ class CerebraApp {
   private setSheetSummary(title: string, stageLabels: string[], fallbackLive: string): void {
     this.sheetTitle.textContent = title;
     this.liveStageLabels = stageLabels;
+    this.lastChimedStage = -1;
     this.stageCount = stageLabels.length;
     this.sheetLive.dataset.fallback = fallbackLive;
     this.lastInspectorUserScroll = Number.NEGATIVE_INFINITY;
@@ -904,6 +946,7 @@ class CerebraApp {
     if (!pathway) return;
     this.activePathwayId = pathwayId;
     this.liveStageIndex = 0;
+    this.sound.setMood(pathwayId);
 
     this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.id === pathwayId);
@@ -1100,6 +1143,7 @@ class CerebraApp {
       <div class="insp-section">
         <div class="insp-section-title">
           <span>신경전달물질 · 호르몬 스펙트럼</span>
+          <span>단계별로 차오름 · 최종치</span>
         </div>
         <div class="nt-list">
           ${emotion.neurotransmitters
@@ -1111,7 +1155,7 @@ class CerebraApp {
                 <span class="nt-val">${nt.level}%</span>
               </div>
               <div class="nt-track">
-                <div class="nt-fill" style="width:${nt.level}%; background:${nt.color}"></div>
+                <div class="nt-fill" data-level="${nt.level}" style="width:${(nt.level * 0.45).toFixed(1)}%; background:${nt.color}"></div>
               </div>
               <div class="nt-role">${nt.role}</div>
             </div>
@@ -1302,4 +1346,13 @@ class CerebraApp {
   }
 }
 
-new CerebraApp();
+// Let the boot loader paint before the (CPU-heavy) procedural brain geometry is generated,
+// then fade it out once the scene has rendered a couple of frames.
+requestAnimationFrame(() => {
+  setTimeout(() => {
+    new CerebraApp();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => document.getElementById('boot-loader')?.classList.add('done'))
+    );
+  }, 0);
+});

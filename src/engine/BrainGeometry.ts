@@ -27,9 +27,10 @@ export const LOBE_COLORS = {
   occipital: new THREE.Color('#d8667c'),
 } as const;
 
-export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
-  // Dense tessellation so narrow sulci read as real grooves rather than soft dents
-  const geo = new THREE.SphereGeometry(1, 240, 180);
+export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heightSegments = 180): THREE.BufferGeometry {
+  // Dense tessellation so narrow sulci read as real grooves rather than soft dents.
+  // (A coarse copy of the same surface is used as an invisible ray-picking proxy.)
+  const geo = new THREE.SphereGeometry(1, widthSegments, heightSegments);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const count = pos.count;
   const colors = new Float32Array(count * 3);
@@ -149,8 +150,8 @@ export function createHemisphereGeometry(side: -1 | 1): THREE.BufferGeometry {
     const wTemporal = sat((ySyl - ny) / 0.12) * sat((nz + 0.6) / 0.2);
     const wCentral = Math.exp(-(((nz - zCen) / 0.17) ** 2)) * sat((ny - ySyl) / 0.15);
     const wFrontal = sat((nz - zCen - 0.1) / 0.2) * (1 - wTemporal);
-    const sy = 1 + 0.35 * wFrontal + 0.4 * wTemporal - 0.25 * wCentral;
-    const sz = 1 - 0.25 * wFrontal - 0.3 * wTemporal + 0.45 * wCentral;
+    const sy = 1 + 0.35 * wFrontal + 0.22 * wTemporal - 0.25 * wCentral;
+    const sz = 1 - 0.25 * wFrontal - 0.16 * wTemporal + 0.45 * wCentral;
 
     // 4c. Named secondary sulci on the lateral convexity (shallower than the primary fissures)
     let secondaryIndent = 0;

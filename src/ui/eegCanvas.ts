@@ -16,19 +16,30 @@ export class EEGOscilloscope {
   private speed = 1;
   private lastTime = performance.now();
 
+  private observer: ResizeObserver | null = null;
+
   public attach(canvas: HTMLCanvasElement): void {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    // Size the backing store only when the element actually changes size (not every frame)
+    this.observer?.disconnect();
+    this.observer = new ResizeObserver(() => this.resize());
+    this.observer.observe(canvas);
     this.resize();
     if (!this.rafId) {
       this.lastTime = performance.now();
-      this.loop(this.lastTime);
+      this.rafId = requestAnimationFrame(this.loop);
     }
   }
 
+  /** Stops drawing entirely (anatomy mode has no EEG trace). */
   public detach(): void {
+    this.observer?.disconnect();
+    this.observer = null;
     this.canvas = null;
     this.ctx = null;
+    cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
   }
 
   public configure(opts: {
@@ -65,16 +76,18 @@ export class EEGOscilloscope {
   }
 
   private loop = (now: number): void => {
+    if (!this.canvas || !this.ctx || !this.canvas.isConnected) {
+      this.rafId = 0; // inspector re-rendered without an EEG: stop until re-attached
+      return;
+    }
     this.rafId = requestAnimationFrame(this.loop);
     const dt = Math.min((now - this.lastTime) / 1000, 0.05);
     this.lastTime = now;
 
-    if (!this.canvas || !this.ctx) return;
     if (this.playing) {
       this.phase += dt * (1.8 + this.hz * 0.14) * this.speed;
     }
 
-    this.resize();
     const ctx = this.ctx;
     const w = this.canvas.width;
     const h = this.canvas.height;

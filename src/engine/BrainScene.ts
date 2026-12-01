@@ -34,6 +34,8 @@ export interface SceneController {
   setSpeed(multiplier: number): void;
   /** Tint the cortex by lobe (frontal / parietal / temporal / occipital). */
   setLobeColors(on: boolean): void;
+  /** Drop idle motion (breathing float, dust drift, particle swirl) for prefers-reduced-motion. */
+  setReducedMotion(reduce: boolean): void;
   /** Jump the cascade to the start of a stage. */
   seekStage(index: number): void;
   /** Jump the cascade to a simulated time (ms since stimulus onset). */
@@ -105,6 +107,8 @@ export class BrainScene implements SceneController {
   private readonly rightHemi: THREE.Mesh;
   private readonly leftHemiRim: THREE.Mesh;
   private readonly rightHemiRim: THREE.Mesh;
+  /** Invisible low-res copies of the hemispheres used for ray-picking the cortical surface. */
+  private readonly pickProxies: THREE.Mesh[] = [];
   private readonly cerebellum: THREE.Mesh;
   private readonly brainstem: THREE.Mesh;
   private readonly subcortical: SubcorticalMeshes;
@@ -121,6 +125,7 @@ export class BrainScene implements SceneController {
   /** Shared by cortex, cerebellum and brainstem tissue shaders. */
   private readonly tissue = createTissueUniforms();
   private realismGoal = 0;
+  private reducedMotion = false;
   private lobeGoal = 0;
 
   private readonly coreLight: THREE.PointLight;
@@ -165,7 +170,17 @@ export class BrainScene implements SceneController {
   private targetCoreColor = new THREE.Color('#38bdf8');
   private rightSplitProgress = 0;
 
-  private clock = new THREE.Clock();
+  private readonly timer = new THREE.Timer();
+  // Scratch objects reused every frame (no per-frame allocations / GC churn)
+  private readonly tmpV1 = new THREE.Vector3();
+  private readonly tmpV2 = new THREE.Vector3();
+  private readonly tmpV3 = new THREE.Vector3();
+  private readonly tmpColor = new THREE.Color();
+  // Adaptive resolution: drop pixel ratio when the GPU can't keep up
+  private pixelRatio = 1;
+  private frameAcc = 0;
+  private frameCount = 0;
+  private framesSeen = 0;
   private rafId = 0;
   private isPointerDown = false;
   private pointerDownPos = { x: 0, y: 0 };
@@ -190,9 +205,11 @@ export class BrainScene implements SceneController {
       antialias: true,
       alpha: false,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // Touch devices start at ≤1.5× (bloom + dense cortex at 3× DPR is too heavy for phones)
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, coarse ? 1.5 : 2);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(width, height, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -271,6 +288,18 @@ export class BrainScene implements SceneController {
     this.rightHemi = new THREE.Mesh(rightGeo, this.rightMat);
     this.leftHemi.renderOrder = 3;
     this.rightHemi.renderOrder = 3;
+
+    // ~1/10 the triangles of the render mesh: cheap enough to raycast on every hover
+    const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
+    for (const [hemi, side] of [
+      [this.leftHemi, -1],
+      [this.rightHemi, 1],
+    ] as const) {
+      const proxy = new THREE.Mesh(createHemisphereGeometry(side, 80, 60), proxyMat);
+      proxy.userData.surfaceProxy = true;
+      hemi.add(proxy); // inherits the split-view offset / rotation
+      this.pickProxies.push(proxy);
+    }
 
     // Subtle Fresnel glass-rim shell shader overlay so translucent cortex silhouette looks crystalline
     this.rimMat = new THREE.ShaderMaterial({
@@ -423,6 +452,8 @@ export class BrainScene implements SceneController {
 
     // 6. Subtle Bioluminescent Post-Processing Bloom
     this.composer = new EffectComposer(this.renderer);
+    this.composer.setPixelRatio(this.pixelRatio);
+    this.timer.connect(document); // pauses delta accumulation while the tab is hidden
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.44, 0.52, 0.58);
     this.composer.addPass(this.bloomPass);
@@ -580,12 +611,37 @@ export class BrainScene implements SceneController {
     this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hits = this.raycaster.intersectObjects(this.getPickableObjects(), false);
-    if (hits.length > 0) {
-      const rid = hits[0].object.userData.regionId as string | undefined;
-      return rid ?? null;
+    const targets = this.getPickableObjects();
+    // In the opaque 외피 해부 view the cortex itself is the click target, and it hides the
+    // beacons buried beneath it; in see-through views the glass must not block them.
+    if (this.viewStyle === 'cortex') targets.push(...this.pickProxies);
+    const hits = this.raycaster.intersectObjects(targets, false);
+    if (hits.length === 0) return null;
+    const hit = hits[0];
+    if (hit.object.userData.surfaceProxy) {
+      return this.nearestCorticalRegion(hit.object.worldToLocal(hit.point.clone()));
     }
-    return null;
+    return (hit.object.userData.regionId as string | undefined) ?? null;
+  }
+
+  /** Cortical region closest to a point on the hemisphere surface (hemisphere-local space). */
+  private nearestCorticalRegion(p: THREE.Vector3): string | null {
+    let best: string | null = null;
+    let bestScore = Infinity;
+    for (const r of BRAIN_REGIONS) {
+      if (r.category !== 'cortex') continue;
+      const xs = r.mirror ? [r.position[0], -r.position[0]] : [r.position[0]];
+      for (const x of xs) {
+        if (Math.sign(x) !== Math.sign(p.x) && Math.abs(x) > 0.05) continue; // same hemisphere only
+        const d = Math.hypot(p.x - x, p.y - r.position[1], p.z - r.position[2]);
+        const score = d / r.radius;
+        if (d < r.radius * 1.9 && score < bestScore) {
+          bestScore = score;
+          best = r.id;
+        }
+      }
+    }
+    return best;
   }
 
   private handlePointerMove = (e: PointerEvent): void => {
@@ -812,6 +868,11 @@ export class BrainScene implements SceneController {
     m.nerve.emissiveIntensity += ((live ? 0.35 + 0.25 * pulse : active ? 0.1 : 0) - m.nerve.emissiveIntensity) * 0.1;
   }
 
+  public setReducedMotion(reduce: boolean): void {
+    this.reducedMotion = reduce;
+    this.pathways.setMotionScale(reduce ? 0.25 : 1);
+  }
+
   public setLobeColors(on: boolean): void {
     this.lobeGoal = on ? 1 : 0;
   }
@@ -837,7 +898,7 @@ export class BrainScene implements SceneController {
     entries.sort((a, b) => b.weight - a.weight);
 
     let n = 0;
-    const tmp = new THREE.Color();
+    const tmp = this.tmpColor;
     for (const e of entries) {
       const r = REGION_MAP.get(e.id)!;
       tmp.set(r.color);
@@ -894,9 +955,9 @@ export class BrainScene implements SceneController {
     if (!this.showLabels) return;
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
-    const proj = new THREE.Vector3();
-    const toPoint = new THREE.Vector3();
-    const camDir = new THREE.Vector3();
+    const proj = this.tmpV1;
+    const toPoint = this.tmpV2;
+    const camDir = this.tmpV3;
     this.camera.getWorldDirection(camDir);
 
     const { left, right, top, bottom } = this.safeArea;
@@ -936,7 +997,9 @@ export class BrainScene implements SceneController {
         continue;
       }
 
-      proj.set(region.position[0], region.position[1], region.position[2]);
+      // Right-hemisphere cortex labels follow the split-open right hemisphere
+      const splitShift = region.category === 'cortex' && region.position[0] > 0.05 ? this.rightHemi.position.x : 0;
+      proj.set(region.position[0] + splitShift, region.position[1], region.position[2]);
       proj.applyMatrix4(this.brainRoot.matrixWorld);
 
       toPoint.copy(proj).sub(this.camera.position);
@@ -999,14 +1062,17 @@ export class BrainScene implements SceneController {
     }
   }
 
-  private animate = (): void => {
+  private animate = (time?: number): void => {
     this.rafId = requestAnimationFrame(this.animate);
-    const dt = Math.min(this.clock.getDelta(), 0.05);
-    const elapsed = this.clock.elapsedTime;
+    this.timer.update(time);
+    const rawDt = this.timer.getDelta();
+    const dt = Math.min(rawDt, 0.05);
+    const elapsed = this.timer.getElapsed();
+    this.adaptResolution(rawDt);
 
     // Subtle living breath float
-    this.brainRoot.position.y = Math.sin(elapsed * 0.9) * 0.04;
-    this.ambientStars.rotation.y = elapsed * 0.012;
+    this.brainRoot.position.y = this.reducedMotion ? 0 : Math.sin(elapsed * 0.9) * 0.04;
+    if (!this.reducedMotion) this.ambientStars.rotation.y = elapsed * 0.012;
 
     // Smooth hemisphere split-cutaway interpolation
     const splitGoal = this.viewStyle === 'split' ? 1 : 0;
@@ -1014,6 +1080,7 @@ export class BrainScene implements SceneController {
     const splitOffset = this.rightSplitProgress * 1.48;
     this.rightHemi.position.x = splitOffset;
     this.rightHemiRim.position.x = splitOffset;
+    this.pathways.setSplitOffset(splitOffset);
     this.rightHemi.rotation.y = this.rightSplitProgress * 0.16;
     this.rightHemiRim.rotation.y = this.rightSplitProgress * 0.16;
 
@@ -1077,8 +1144,8 @@ export class BrainScene implements SceneController {
     this.rimLight.intensity = 1.25 - 0.75 * rl; // mood-tinted rim would otherwise cast blue/red onto tissue
     // Camera-relative key light: the fixed key comes from +x, leaving the left lateral surface
     // flat-lit. Raking light from the viewer's upper-left brings out gyri from any angle.
-    const camRight = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
-    const camUp = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1);
+    const camRight = this.tmpV1.setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const camUp = this.tmpV2.setFromMatrixColumn(this.camera.matrixWorld, 1);
     this.headLight.position
       .copy(this.camera.position)
       .addScaledVector(camRight, -3.2)
@@ -1091,6 +1158,27 @@ export class BrainScene implements SceneController {
     this.composer.render();
   };
 
+  /**
+   * Every ~90 frames, if the average frame time is worse than ~38 fps, step the pixel ratio
+   * down by 0.25 (never below 1). Only ever lowers, so it can't oscillate.
+   */
+  private adaptResolution(rawDt: number): void {
+    this.framesSeen++;
+    if (this.framesSeen < 120 || rawDt <= 0 || rawDt > 0.5) return; // skip warm-up / tab switches
+    this.frameAcc += rawDt;
+    this.frameCount++;
+    if (this.frameCount < 90) return;
+    const avg = this.frameAcc / this.frameCount;
+    this.frameAcc = 0;
+    this.frameCount = 0;
+    if (avg > 1 / 38 && this.pixelRatio > 1) {
+      this.pixelRatio = Math.max(1, this.pixelRatio - 0.25);
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this.composer.setPixelRatio(this.pixelRatio);
+      this.handleResize();
+    }
+  }
+
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
@@ -1100,6 +1188,7 @@ export class BrainScene implements SceneController {
     this.canvas.removeEventListener('pointerleave', this.handlePointerLeave);
     this.canvas.removeEventListener('pointercancel', this.handlePointerCancel);
     this.controls.dispose();
+    this.timer.dispose();
     this.renderer.dispose();
   }
 }
