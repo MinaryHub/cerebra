@@ -1302,4 +1302,13 @@ class CerebraApp {
   }
 }
 
-new CerebraApp();
+// Let the boot loader paint before the (CPU-heavy) procedural brain geometry is generated,
+// then fade it out once the scene has rendered a couple of frames.
+requestAnimationFrame(() => {
+  setTimeout(() => {
+    new CerebraApp();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => document.getElementById('boot-loader')?.classList.add('done'))
+    );
+  }, 0);
+});

@@ -108,6 +108,7 @@ export class NeuralPathwaySystem {
     wTo: number;
   }[] = [];
   private splitOffset = 0;
+  private connectomeIntensity = 1;
 
   private primaryColor = new THREE.Color('#38bdf8');
   private secondaryColor = new THREE.Color('#e8c47a');
@@ -385,11 +386,18 @@ export class NeuralPathwaySystem {
   }
 
   public setConnectomeIntensity(intensity: number): void {
+    this.connectomeIntensity = intensity;
+    this.applyConnectomeOpacity();
+  }
+
+  /** Ambient fibres are dimmed while an active circuit is shown, so they don't compete with it. */
+  private applyConnectomeOpacity(): void {
+    const k = this.connectomeIntensity * (this.activeTracts.length > 0 ? 0.55 : 1);
     for (const line of this.ambientFibers) {
-      (line.material as THREE.LineBasicMaterial).opacity = 0.22 * intensity;
+      (line.material as THREE.LineBasicMaterial).opacity = 0.22 * k;
     }
     for (const p of this.ambientPulses) {
-      (p.sprite.material as THREE.SpriteMaterial).opacity = Math.min(0.92, 0.58 * intensity);
+      (p.sprite.material as THREE.SpriteMaterial).opacity = Math.min(0.92, 0.58 * k);
     }
   }
 
@@ -516,6 +524,7 @@ export class NeuralPathwaySystem {
         pulses,
       });
     });
+    this.applyConnectomeOpacity();
   }
 
   public setSelectedRegionOnly(regionId: string | null): void {
@@ -524,6 +533,7 @@ export class NeuralPathwaySystem {
     this.stageRegions = [];
     this.emotionMotionMode = 'flow';
     this.clock.configure(undefined, 0);
+    this.applyConnectomeOpacity();
 
     if (regionId) {
       this.activeRegionIds.add(regionId);
@@ -608,7 +618,8 @@ export class NeuralPathwaySystem {
       const stageDist = Math.abs(cascade.stagePos - (tract.stageIndex + 0.5));
       const prominence = Math.exp(-stageDist * stageDist * 1.15);
 
-      tract.tubeMat.opacity = 0.24 + 0.62 * prominence;
+      // Wide contrast between the live stage and the rest of the cascade
+      tract.tubeMat.opacity = 0.1 + 0.8 * prominence;
 
       for (const p of tract.pulses) {
         const u = (this.simTime * 0.58 - tract.stageIndex * 0.22 + p.phaseOffset + 10) % 1;
@@ -642,9 +653,11 @@ export class NeuralPathwaySystem {
       const reg = REGION_MAP.get(id)!;
       const beat = 0.5 + 0.5 * Math.sin(elapsed * (isCurrentStage ? 5.2 : 2.2) + id.length);
 
-      let haloOpacity = 0.08;
+      // While a circuit plays, regions outside it recede so the active path reads first
+      const circuitShown = this.activeTracts.length > 0;
+      let haloOpacity = circuitShown ? 0.035 : 0.08;
       let haloScale = reg.radius * 1.1;
-      let coreOpacity = 0.28;
+      let coreOpacity = circuitShown ? 0.12 : 0.28;
       let coreScale = 0.72;
 
       if (isActive) {

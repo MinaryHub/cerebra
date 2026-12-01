@@ -150,8 +150,8 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 240, heig
     const wTemporal = sat((ySyl - ny) / 0.12) * sat((nz + 0.6) / 0.2);
     const wCentral = Math.exp(-(((nz - zCen) / 0.17) ** 2)) * sat((ny - ySyl) / 0.15);
     const wFrontal = sat((nz - zCen - 0.1) / 0.2) * (1 - wTemporal);
-    const sy = 1 + 0.35 * wFrontal + 0.4 * wTemporal - 0.25 * wCentral;
-    const sz = 1 - 0.25 * wFrontal - 0.3 * wTemporal + 0.45 * wCentral;
+    const sy = 1 + 0.35 * wFrontal + 0.22 * wTemporal - 0.25 * wCentral;
+    const sz = 1 - 0.25 * wFrontal - 0.16 * wTemporal + 0.45 * wCentral;
 
     // 4c. Named secondary sulci on the lateral convexity (shallower than the primary fissures)
     let secondaryIndent = 0;
