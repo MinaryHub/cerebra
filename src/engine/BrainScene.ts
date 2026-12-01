@@ -19,6 +19,7 @@ import {
 import { NeuralPathwaySystem } from './NeuralPathways';
 import { Cosmos } from './Cosmos';
 import { createCinematicPass } from './CinematicPass';
+import { MicroWorld, type MicroContext, type MicroLabel } from './MicroWorld';
 import type { CascadeState } from './CascadeClock';
 import { MAX_HIGHLIGHTS, applyTissueShader, createTissueUniforms } from './TissueShader';
 import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '../data/neuroscience';
@@ -41,6 +42,15 @@ export interface SceneController {
   setLobeColors(on: boolean): void;
   /** Drop idle motion (breathing float, dust drift, particle swirl) for prefers-reduced-motion. */
   setReducedMotion(reduce: boolean): void;
+  /** Zoom scale: 0 = whole brain, 1 = cortical microcircuit, 2 = single synapse. */
+  setLevel(level: number, ctx?: MicroContext): void;
+  getLevel(): number;
+  /** Update colours / neurotransmitter of the micro levels (e.g. after a new selection). */
+  setMicroContext(ctx: MicroContext): void;
+  /** Synapse level: jump to a transmission stage. */
+  seekSynapseStage(index: number): void;
+  /** Build and shader-compile the micro levels ahead of time (call when idle). */
+  prewarmMicro?(): void;
   /** Jump the cascade to the start of a stage. */
   seekStage(index: number): void;
   /** Jump the cascade to a simulated time (ms since stimulus onset). */
@@ -92,6 +102,12 @@ export interface SceneCallbacks {
   onTimeline?: (state: CascadeState) => void;
   /** Free area between floating panels; the brain is centred and fitted inside it. */
   getSafeArea?: () => SafeArea;
+  /** The zoom level changed (after the transition swapped scenes). */
+  onLevelChange?: (level: number) => void;
+  /** Synapse level: the transmission stage changed. */
+  onSynapseStage?: (index: number) => void;
+  /** The user asked (mouse wheel past the zoom limit) to move to another level. */
+  onRequestLevel?: (level: number) => void;
 }
 
 export class BrainScene implements SceneController {
@@ -132,6 +148,20 @@ export class BrainScene implements SceneController {
   /** Shared by cortex, cerebellum and brainstem tissue shaders. */
   private readonly tissue = createTissueUniforms();
   private realismGoal = 0;
+  // Multi-scale zoom ("powers of ten")
+  private level = 0;
+  private micro: MicroWorld | null = null;
+  private microCtx: MicroContext | null = null;
+  private renderPass!: RenderPass;
+  private savedBrainCam: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  private transitioning = false;
+  /** Level requested while a transition was running; applied when it ends. */
+  private pendingLevel: { level: number; ctx?: MicroContext } | null = null;
+  private wheelAcc = 0;
+  private wheelT = 0;
+  private readonly warpEl: HTMLDivElement;
+  private microLabelData: MicroLabel[] = [];
+  private readonly microLabelEls: HTMLDivElement[] = [];
   private reducedMotion = false;
   private lobeGoal = 0;
 
@@ -475,7 +505,8 @@ export class BrainScene implements SceneController {
     this.composer = new EffectComposer(this.renderer);
     this.composer.setPixelRatio(this.pixelRatio);
     this.timer.connect(document); // pauses delta accumulation while the tab is hidden
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.renderPass);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.44, 0.52, 0.58);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -486,6 +517,10 @@ export class BrainScene implements SceneController {
 
     // 7. Create 3D Projected Label Pins
     this.initLabelElements();
+    this.warpEl = document.createElement('div');
+    this.warpEl.className = 'scale-warp';
+    this.warpEl.setAttribute('aria-hidden', 'true');
+    this.container.appendChild(this.warpEl);
     this.measureSafeArea();
     this.viewOffsetCur = { ...this.viewOffsetGoal };
     this.applyViewOffset();
@@ -606,7 +641,34 @@ export class BrainScene implements SceneController {
     this.canvas.addEventListener('pointerup', this.handlePointerUp);
     this.canvas.addEventListener('pointerleave', this.handlePointerLeave);
     this.canvas.addEventListener('pointercancel', this.handlePointerCancel);
+    this.canvas.addEventListener('wheel', this.handleWheel, { passive: true });
   }
+
+  /**
+   * Scrolling further once the camera is at its zoom limit asks to change scale:
+   * past the closest distance → next level down (brain → network → synapse);
+   * past the farthest distance → back up. Three notches (each within 1.2 s of the last) are required.
+   */
+  private handleWheel = (e: WheelEvent): void => {
+    if (this.transitioning) return;
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    const atMin = dist <= this.controls.minDistance * 1.05;
+    const atMax = dist >= this.controls.maxDistance * 0.96;
+    const now = performance.now();
+    if (now - this.wheelT > 1200) this.wheelAcc = 0;
+    this.wheelT = now;
+    if (e.deltaY < 0 && atMin && this.level < 2) this.wheelAcc -= 1;
+    else if (e.deltaY > 0 && atMax && this.level > 0) this.wheelAcc += 1;
+    else {
+      this.wheelAcc = 0;
+      return;
+    }
+    if (Math.abs(this.wheelAcc) >= 3) {
+      const next = this.level + (this.wheelAcc < 0 ? 1 : -1);
+      this.wheelAcc = 0;
+      this.callbacks.onRequestLevel?.(next);
+    }
+  };
 
   private handleResize = (): void => {
     const w = this.container.clientWidth || window.innerWidth;
@@ -633,6 +695,7 @@ export class BrainScene implements SceneController {
   }
 
   private pickRegion(clientX: number, clientY: number): string | null {
+    if (this.level > 0) return null; // micro levels have no anatomical regions to pick
     const rect = this.canvas.getBoundingClientRect();
     this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
@@ -824,6 +887,11 @@ export class BrainScene implements SceneController {
     const offset = rawPos.clone().sub(tgt).multiplyScalar(PRESET_DISTANCE_SCALE * this.fitScale);
     const scaledPos = tgt.clone().add(offset);
 
+    if (this.level > 0) {
+      // A new selection while zoomed in: apply it to the brain camera when we zoom back out
+      this.savedBrainCam = { pos: scaledPos, target: tgt };
+      return;
+    }
     if (immediate) {
       this.camera.position.copy(scaledPos);
       this.controls.target.copy(tgt);
@@ -897,6 +965,141 @@ export class BrainScene implements SceneController {
   public setReducedMotion(reduce: boolean): void {
     this.reducedMotion = reduce;
     this.pathways.setMotionScale(reduce ? 0.25 : 1);
+  }
+
+  public getLevel(): number {
+    return this.level;
+  }
+
+  /** Build the micro scenes and compile their shaders in idle time so the first zoom is instant. */
+  public prewarmMicro(): void {
+    if (this.micro) return;
+    this.micro = new MicroWorld((i) => this.callbacks.onSynapseStage?.(i));
+    if (this.microCtx) this.micro.configure(this.microCtx);
+    this.renderer.compile(this.micro.network.scene, this.camera);
+    this.renderer.compile(this.micro.synapse.scene, this.camera);
+  }
+
+  public setMicroContext(ctx: MicroContext): void {
+    this.microCtx = ctx;
+    this.micro?.configure(ctx);
+  }
+
+  public seekSynapseStage(index: number): void {
+    this.micro?.synapse.seekStage(index);
+  }
+
+  /**
+   * Change scale with a "powers of ten" transition: the camera rushes in (or pulls away),
+   * a soft flash in the mood colour covers the cut, the scene swaps, and the new level's
+   * camera dollies into place. The brain camera is saved and restored across the trip.
+   */
+  public setLevel(level: number, ctx?: MicroContext): void {
+    const next = Math.max(0, Math.min(2, Math.round(level)));
+    if (ctx) this.microCtx = ctx;
+    if (this.transitioning) {
+      this.pendingLevel = { level: next, ctx }; // e.g. Escape pressed mid-transition: don't drop it
+      return;
+    }
+    if (next === this.level) return;
+    if (next > 0 && !this.micro) {
+      this.micro = new MicroWorld((i) => this.callbacks.onSynapseStage?.(i)); // built on first use
+    }
+    if (this.micro && this.microCtx) this.micro.configure(this.microCtx);
+
+    this.transitioning = true;
+    const zoomIn = next > this.level;
+    if (this.level === 0) {
+      this.savedBrainCam = { pos: (this.camGoalPos ?? this.camera.position).clone(), target: (this.camGoalTarget ?? this.controls.target).clone() };
+    }
+    // Phase 1: rush toward (or away from) the focus
+    const target = this.controls.target.clone();
+    const dir = this.camera.position.clone().sub(target);
+    this.controls.minDistance = 0.2;
+    this.controls.maxDistance = 400;
+    this.camGoalPos = target.clone().add(dir.multiplyScalar(zoomIn ? 0.22 : 2.4));
+    this.camGoalTarget = target;
+    this.warpEl.style.setProperty('--warp', `#${this.targetCoreColor.getHexString()}`);
+    this.warpEl.classList.remove('out');
+    this.warpEl.classList.add('on', zoomIn ? 'in' : 'out');
+    window.setTimeout(() => this.swapLevel(next, zoomIn), this.reducedMotion ? 60 : 380);
+  }
+
+  private static readonly LEVEL_VIEW: Record<number, { target: THREE.Vector3; dir: THREE.Vector3; dist: number; min: number; max: number }> = {
+    1: { target: new THREE.Vector3(0, 0.6, 0), dir: new THREE.Vector3(0.55, 0.22, 1).normalize(), dist: 13, min: 4, max: 22 },
+    2: { target: new THREE.Vector3(0, 0.2, 0), dir: new THREE.Vector3(0.62, 0.32, 1).normalize(), dist: 8.6, min: 3, max: 14 },
+  };
+
+  private swapLevel(level: number, zoomIn: boolean): void {
+    this.level = level;
+    const fit = Math.max(1, this.fitScale);
+    if (level === 0) {
+      this.renderPass.scene = this.scene;
+      const saved = this.savedBrainCam ?? { pos: new THREE.Vector3(6.2, 2.0, 5.6), target: new THREE.Vector3(0, -0.14, 0) };
+      this.controls.minDistance = 3.8;
+      this.controls.maxDistance = Math.max(13.5, 13.5 * this.fitScale);
+      this.controls.target.copy(saved.target);
+      this.camera.position.copy(saved.target).add(saved.pos.clone().sub(saved.target).multiplyScalar(zoomIn ? 0.3 : 2.2));
+      this.camGoalPos = saved.pos.clone();
+      this.camGoalTarget = saved.target.clone();
+      this.bloomPass.strength = this.viewStyle === 'cortex' ? 0.24 : this.viewStyle === 'connectome' ? 0.58 : 0.46;
+      this.microLabelEls.forEach((el) => el.classList.remove('visible'));
+      this.labelsLayer.classList.remove('micro');
+    } else {
+      const micro = this.micro!;
+      this.renderPass.scene = level === 1 ? micro.network.scene : micro.synapse.scene;
+      const v = BrainScene.LEVEL_VIEW[level];
+      this.controls.minDistance = v.min;
+      this.controls.maxDistance = v.max * fit;
+      this.controls.target.copy(v.target);
+      this.camera.position.copy(v.target).addScaledVector(v.dir, (zoomIn ? v.max * 1.6 : v.min * 0.5) * fit);
+      this.camGoalPos = v.target.clone().addScaledVector(v.dir, v.dist * fit);
+      this.camGoalTarget = v.target.clone();
+      this.bloomPass.strength = level === 1 ? 0.7 : 0.55;
+      this.labelElements.forEach((el) => el.classList.remove('visible'));
+      this.labelsLayer.classList.add('micro');
+      this.microLabelData = level === 1 ? micro.network.labels() : micro.synapse.labels();
+      this.ensureMicroLabels(this.microLabelData.length);
+    }
+    this.callbacks.onLevelChange?.(level);
+    this.warpEl.classList.remove('on');
+    window.setTimeout(() => {
+      this.warpEl.classList.remove('in', 'out');
+      this.transitioning = false;
+      const pending = this.pendingLevel;
+      this.pendingLevel = null;
+      if (pending && pending.level !== this.level) this.setLevel(pending.level, pending.ctx);
+    }, this.reducedMotion ? 60 : 520);
+  }
+
+  private ensureMicroLabels(n: number): void {
+    while (this.microLabelEls.length < n) {
+      const el = document.createElement('div');
+      el.className = 'micro-label';
+      this.labelsLayer.appendChild(el);
+      this.microLabelEls.push(el);
+    }
+    this.microLabelEls.forEach((el, i) => {
+      el.textContent = this.microLabelData[i]?.text ?? '';
+      el.classList.toggle('visible', i < n);
+    });
+  }
+
+  private updateMicroLabels(): void {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    const { left, right, top, bottom } = this.safeArea;
+    const p = this.tmpV1;
+    this.microLabelData.forEach((d, i) => {
+      const el = this.microLabelEls[i];
+      if (!el) return;
+      p.copy(d.position).project(this.camera);
+      const x = (p.x * 0.5 + 0.5) * w;
+      const y = (-p.y * 0.5 + 0.5) * h;
+      const inside = p.z < 1 && x > left + 10 && x < (right || w) - 10 && y > top + 10 && y < (bottom || h) - 10;
+      el.classList.toggle('visible', this.showLabels && inside);
+      el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -130%)`;
+    });
   }
 
   public setLobeColors(on: boolean): void {
@@ -978,7 +1181,7 @@ export class BrainScene implements SceneController {
    * and hidden only if no free slot exists.
    */
   private updateProjectedLabels(): void {
-    if (!this.showLabels) return;
+    if (!this.showLabels || this.level > 0) return;
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
     const proj = this.tmpV1;
@@ -1144,6 +1347,16 @@ export class BrainScene implements SceneController {
     this.controls.autoRotate = this.autoRotate && !this.camGoalPos;
     this.controls.update();
 
+    // Micro levels render their own scene; the brain simulation is paused meanwhile
+    if (this.level > 0 && this.micro) {
+      const sdt = this.playing ? dt * this.speedMultiplier : 0;
+      if (this.level === 1) this.micro.network.update(sdt, this.reducedMotion ? 0.2 : 1, this.pixelRatio);
+      else this.micro.synapse.update(sdt, this.pixelRatio);
+      this.updateMicroLabels();
+      this.composer.render();
+      return;
+    }
+
     // Update neural pulses & subcortical glows
     const cascade = this.pathways.update(
       dt,
@@ -1218,6 +1431,7 @@ export class BrainScene implements SceneController {
     this.canvas.removeEventListener('pointerup', this.handlePointerUp);
     this.canvas.removeEventListener('pointerleave', this.handlePointerLeave);
     this.canvas.removeEventListener('pointercancel', this.handlePointerCancel);
+    this.canvas.removeEventListener('wheel', this.handleWheel);
     this.controls.dispose();
     this.timer.dispose();
     this.renderer.dispose();

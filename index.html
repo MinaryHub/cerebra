@@ -216,6 +216,8 @@
           <span class="visually-hidden">상세 정보 펼치기/접기</span>
         </button>
         <div id="inspector-content" class="inspector-scroll"></div>
+        <!-- Neuron / synapse level explanations (shown instead while zoomed in) -->
+        <div id="micro-content" class="inspector-scroll hidden"></div>
       </aside>
 
       <!-- Bottom Interactive Control Dock -->
@@ -269,6 +271,19 @@
         </div>
       </footer>
 
+      <!-- Magnification turret: whole brain → cortical microcircuit → single synapse -->
+      <nav id="scale-ladder" class="scale-ladder" aria-label="관찰 배율">
+        <button type="button" class="ladder-step" data-level="2" aria-pressed="false" title="시냅스 수준으로 확대 (+)">
+          <span class="ladder-name">시냅스</span><span class="ladder-scale">1 µm</span>
+        </button>
+        <button type="button" class="ladder-step" data-level="1" aria-pressed="false" title="신경망 수준 (+ / −)">
+          <span class="ladder-name">신경망</span><span class="ladder-scale">1 mm</span>
+        </button>
+        <button type="button" class="ladder-step" data-level="0" aria-pressed="true" title="뇌 전체 (−)">
+          <span class="ladder-name">뇌</span><span class="ladder-scale">10 cm</span>
+        </button>
+      </nav>
+
       <!-- Guided tour progress bar -->
       <div id="tour-bar" class="tour-bar hidden" role="region" aria-label="가이드 투어">
         <span id="tour-step" class="tour-step"></span>
@@ -299,7 +314,7 @@
 
       <!-- Subtle Hint Toast -->
       <div id="interaction-hint" class="interaction-hint">
-        드래그하여 3D 회전 · 스크롤 확대/축소 · 뇌 부위 클릭으로 상세 해부학 탐색
+        드래그 회전 · 스크롤 확대 — 끝까지 확대하면 뉴런과 시냅스까지 · 뇌 부위 클릭으로 상세 탐색
       </div>
     </div>
 

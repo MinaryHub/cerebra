@@ -11,6 +11,32 @@ import {
 import { BrainScene, type SafeArea, type SceneController, type ViewStyle } from './engine/BrainScene';
 import { FallbackScene } from './engine/FallbackScene';
 import { parseLatencyMs, type CascadeState } from './engine/CascadeClock';
+import type { MicroContext, NtKind } from './engine/MicroWorld';
+
+interface NtInfo {
+  ko: string;
+  en: string;
+  color: string;
+  ionColor: string;
+  kind: NtKind;
+  receptor: string;
+  signal: string;
+  effect: string;
+}
+
+/** Neurotransmitters shown at the synapse level (matched by Korean name in the data). */
+const NT_INFO: [string, NtInfo][] = [
+  ['글루탐산', { ko: '글루탐산', en: 'Glutamate', color: '#7dd3fc', ionColor: '#60a5fa', kind: 'excitatory', receptor: 'AMPA · NMDA 수용체', signal: 'Na⁺ · Ca²⁺ 유입', effect: '다음 뉴런을 흥분시킵니다' }],
+  ['GABA', { ko: 'GABA', en: 'GABA', color: '#c4b5fd', ionColor: '#34d399', kind: 'inhibitory', receptor: 'GABA-A 수용체', signal: 'Cl⁻ 유입', effect: '다음 뉴런의 발화를 억제합니다' }],
+  ['도파민', { ko: '도파민', en: 'Dopamine', color: '#fbbf24', ionColor: '#f472b6', kind: 'metabotropic', receptor: 'D1 · D2 수용체 (G단백질 연결)', signal: 'cAMP 2차 전령', effect: '보상과 동기의 신호를 조절합니다' }],
+  ['세로토닌', { ko: '세로토닌', en: 'Serotonin', color: '#38bdf8', ionColor: '#a78bfa', kind: 'metabotropic', receptor: '5-HT 수용체 (대부분 G단백질 연결)', signal: '2차 전령 신호', effect: '기분과 정서적 안정을 조절합니다' }],
+  ['노르에피네프린', { ko: '노르에피네프린', en: 'Norepinephrine', color: '#f87171', ionColor: '#fb923c', kind: 'metabotropic', receptor: 'α · β 아드레날린 수용체', signal: '2차 전령 신호', effect: '각성과 경계 상태를 끌어올립니다' }],
+  ['아세틸콜린', { ko: '아세틸콜린', en: 'Acetylcholine', color: '#34d399', ionColor: '#60a5fa', kind: 'excitatory', receptor: '니코틴성 · 무스카린성 수용체', signal: 'Na⁺ 유입', effect: '주의와 기억 부호화를 돕습니다' }],
+  ['엔도르핀', { ko: '엔도르핀', en: 'Endorphin', color: '#4ade80', ionColor: '#facc15', kind: 'metabotropic', receptor: 'μ-오피오이드 수용체', signal: '2차 전령 신호', effect: '통증을 누그러뜨리고 안도감을 줍니다' }],
+  ['옥시토신', { ko: '옥시토신', en: 'Oxytocin', color: '#f9a8d4', ionColor: '#fde68a', kind: 'metabotropic', receptor: '옥시토신 수용체', signal: '2차 전령 신호', effect: '유대와 신뢰를 형성합니다' }],
+];
+const GLUTAMATE = NT_INFO[0][1];
+const ntFromName = (name: string): NtInfo | undefined => NT_INFO.find(([k]) => name.includes(k))?.[1];
 import { EEGOscilloscope } from './ui/eegCanvas';
 import { NeuralSoundscape } from './ui/ambientAudio';
 
@@ -50,6 +76,8 @@ class CerebraApp {
   private autoRotate = true;
   private liveStageIndex = 0;
   private liveStageLabels: string[] = [];
+  private level = 0;
+  private readonly microContent = document.getElementById('micro-content')!;
   private lastChimedStage = -1;
   private viewStyle: ViewStyle = 'translucent';
   private lobes = false;
@@ -92,6 +120,13 @@ class CerebraApp {
     this.bindControls();
     this.applyReducedMotion(); // after bindControls: it toggles the auto-rotate button
 
+    // Pre-build the neuron/synapse levels once the brain is up, so zooming in is instant
+    const idle = (cb: () => void) => {
+      if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(cb, { timeout: 6000 });
+      else setTimeout(cb, 2500); // Safari < 18 has no requestIdleCallback
+    };
+    window.setTimeout(() => idle(() => this.scene.prewarmMicro?.()), 1500);
+
     // Support URL hash presets (great for sharing specific views & screenshots!)
     this.applyInitialStateFromHash();
     window.addEventListener('hashchange', () => this.applyInitialStateFromHash());
@@ -117,6 +152,9 @@ class CerebraApp {
           onStageChange,
           onTimeline,
           getSafeArea: () => this.computeSafeArea(),
+          onLevelChange: (level) => this.handleLevelChange(level),
+          onSynapseStage: (i) => this.handleSynapseStage(i),
+          onRequestLevel: (level) => this.requestLevel(level),
         });
         canvas.addEventListener('webglcontextlost', () => this.showWebGLNotice(true));
         canvas.addEventListener('webglcontextrestored', () => this.showWebGLNotice(false));
@@ -164,6 +202,11 @@ class CerebraApp {
     } else {
       area.left = leftRail.offsetLeft + leftRail.offsetWidth + 8;
       area.right = this.inspector.offsetLeft - 8;
+    }
+    // Magnification turret sits at the right edge of the free area
+    const ladder = document.getElementById('scale-ladder');
+    if (ladder && ladder.offsetWidth > 0 && !window.matchMedia('(max-width: 860px)').matches) {
+      area.right = Math.min(area.right, ladder.offsetLeft - 12);
     }
     return area;
   }
@@ -218,6 +261,9 @@ class CerebraApp {
       this.setMode('pathways');
     }
 
+    const zoom = Number(params.get('zoom') ?? 0);
+    if (zoom > 0) this.requestLevel(Math.min(2, zoom));
+
     if (params.get('snap') === '1') {
       this.scene.snapToGoal();
     }
@@ -237,6 +283,7 @@ class CerebraApp {
     if (this.viewStyle !== 'translucent') params.set('view', this.viewStyle);
     if (this.lobes) params.set('lobes', '1');
     if (this.mode === 'emotions' && this.compareEmotionId) params.set('cmp', this.compareEmotionId);
+    if (this.level > 0) params.set('zoom', String(this.level));
     const hash = `#${params.toString()}`;
     if (hash !== window.location.hash) history.replaceState(null, '', hash);
   }
@@ -351,6 +398,8 @@ class CerebraApp {
       if (e.key === 'Escape' && this.isSheetOpen()) {
         this.setSheetOpen(false);
         this.sheetToggle.focus();
+      } else if (e.key === 'Escape' && this.level > 0) {
+        this.requestLevel(this.level - 1);
       }
     });
 
@@ -393,6 +442,15 @@ class CerebraApp {
       if (e.key === ' ') {
         e.preventDefault();
         this.setPlaying(!this.playing);
+      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && this.level === 2) {
+        e.preventDefault();
+        this.stepSynapseStage(e.key === 'ArrowRight' ? 1 : -1);
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        this.requestLevel(this.level + 1);
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        this.requestLevel(this.level - 1);
       } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && this.stageCount > 0) {
         e.preventDefault();
         this.stepStage(e.key === 'ArrowRight' ? 1 : -1);
@@ -422,6 +480,11 @@ class CerebraApp {
     document.getElementById('btn-lobes')!.addEventListener('click', () => {
       this.setLobes(!this.lobes);
       this.syncHash();
+    });
+
+    // Magnification turret
+    document.querySelectorAll<HTMLButtonElement>('.ladder-step').forEach((btn) => {
+      btn.addEventListener('click', () => this.requestLevel(Number(btn.dataset.level)));
     });
 
     // Share current scene
@@ -705,6 +768,197 @@ class CerebraApp {
     });
   }
 
+  /* =========================================================
+     MULTI-SCALE ZOOM: brain → neurons → synapse
+     ========================================================= */
+  /** Region + neurotransmitter the micro levels should show for the current selection. */
+  private microContext(): { ctx: MicroContext; nt: NtInfo; regionName: string } {
+    let regionId: string | undefined;
+    let nt: NtInfo = GLUTAMATE;
+    let primary = '#38bdf8';
+    let secondary = '#e8c47a';
+    if (this.mode === 'anatomy') {
+      const r = REGION_MAP.get(this.activeRegionId);
+      regionId = r?.id;
+      nt = r?.neurotransmitters.map(ntFromName).find(Boolean) ?? GLUTAMATE;
+      primary = r?.color ?? primary;
+    } else if (this.mode === 'pathways') {
+      const p = NEURAL_PATHWAYS.find((x) => x.id === this.activePathwayId)!;
+      regionId = p.stages[this.liveStageIndex]?.regionId;
+      primary = p.color;
+      secondary = p.secondaryColor;
+    } else {
+      const e = EMOTION_PROFILES.find((x) => x.id === this.activeEmotionId)!;
+      regionId = e.stages[this.liveStageIndex]?.regionId;
+      primary = e.color;
+      secondary = e.secondaryColor;
+      // The emotion's most elevated synaptic neurotransmitter (hormones like cortisol skipped)
+      const ranked = [...e.neurotransmitters].sort((a, b) => b.level - a.level);
+      nt = ranked.map((n) => ntFromName(n.nameKo)).find(Boolean) ?? GLUTAMATE;
+    }
+    const regionName = (regionId && REGION_MAP.get(regionId)?.nameKo) || '대뇌 피질';
+    return {
+      ctx: { regionName, primary, secondary, ntColor: nt.color, ionColor: nt.ionColor, ntKind: nt.kind },
+      nt,
+      regionName,
+    };
+  }
+
+  /** Whether the region shown at the network level is neocortex (the column model fits it). */
+  private microIsCortical(): boolean {
+    const name = this.microContext().regionName;
+    const r = [...REGION_MAP.values()].find((x) => x.nameKo === name);
+    return !r || r.category === 'cortex';
+  }
+
+  private requestLevel(level: number): void {
+    const next = Math.max(0, Math.min(2, level));
+    if (next === this.level || document.body.classList.contains('no-webgl')) return;
+    this.stopTour();
+    this.scene.setLevel(next, this.microContext().ctx);
+  }
+
+  private handleLevelChange(level: number): void {
+    this.level = level;
+    document.body.classList.toggle('micro', level > 0);
+    document.querySelectorAll<HTMLButtonElement>('.ladder-step').forEach((b) => {
+      b.setAttribute('aria-pressed', String(Number(b.dataset.level) === level));
+    });
+    this.inspectorContent.classList.toggle('hidden', level > 0);
+    this.microContent.classList.toggle('hidden', level === 0);
+    if (level > 0) this.renderMicroPanel();
+    else this.updateSheetLive();
+    this.syncHash();
+  }
+
+  /** Selection changed while zoomed in: recolour the micro world and refresh its panel. */
+  private refreshMicro(): void {
+    if (this.level === 0) return;
+    this.scene.setMicroContext(this.microContext().ctx);
+    this.renderMicroPanel();
+  }
+
+  private renderMicroPanel(): void {
+    const { nt, regionName } = this.microContext();
+    const back = `<button type="button" class="micro-nav" data-level="0">← 뇌 전체로</button>`;
+    if (this.level === 1) {
+      this.sheetTitle.textContent = `${regionName}의 신경망`;
+      this.sheetLive.textContent = '신경망 · 약 1 mm';
+      this.microContent.innerHTML = `
+        <div class="insp-kicker-row">
+          <span class="insp-kicker">MICROCIRCUIT · ×1,000</span>
+          <span class="insp-metric">약 1 mm</span>
+        </div>
+        <div class="insp-title">${regionName}의 신경망</div>
+        <div class="insp-latin">${this.microIsCortical() ? 'Cortical Microcircuit' : 'Neural Microcircuit (schematic)'}</div>
+        <p class="insp-desc">${this.microIsCortical() ? '피질의 기둥 하나를 확대했습니다.' : `${regionName}의 신경 조직을 모식적으로 확대했습니다.`} 층마다 자리 잡은 피라미드 뉴런의 축삭을 따라 활동전위가 달리고, 다른 뉴런의 수상돌기에 닿는 시냅스마다 신호가 건너갑니다. 흥분이 충분히 모인 뉴런은 다시 발화하고, 억제성 사이 뉴런은 흥분이 번지지 않도록 균형을 잡습니다.</p>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>화면 읽는 법</span></div>
+          <ul class="micro-legend">
+            <li><span class="pin-dot" style="background:${this.microContext().ctx.primary}"></span>피라미드 뉴런 — 흥분성 (글루탐산)</li>
+            <li><span class="pin-dot" style="background:#b49cff"></span>사이 뉴런 — 억제성 (GABA)</li>
+            <li><span class="pin-dot" style="background:#ffffff"></span>축삭을 달리는 빛 — 활동전위 (초속 1–100 m)</li>
+            <li><span class="pin-dot" style="background:${this.microContext().ctx.secondary}"></span>축삭 끝의 점 — 시냅스, 신호가 건너가는 곳</li>
+          </ul>
+        </div>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>숫자로 보는 뇌</span></div>
+          <div class="chip-row">
+            <span class="region-chip">뉴런 약 860억 개</span>
+            <span class="region-chip">시냅스 약 100조 개</span>
+            <span class="region-chip">뉴런 1개당 시냅스 수천 개</span>
+            <span class="region-chip">피질 1 mm³ 안에 뉴런 약 5만 개</span>
+          </div>
+        </div>
+        <div class="micro-actions">
+          ${back}
+          <button type="button" class="micro-nav primary" data-level="2">시냅스로 확대 →</button>
+        </div>`;
+    } else {
+      const k = nt.kind;
+      const stages: [string, string, string][] = [
+        ['활동전위 도착', '0 ms', '축삭을 따라 달려온 전기 신호가 시냅스 전 말단의 막을 탈분극시킵니다.'],
+        ['Ca²⁺ 채널 개방', '~0.1 ms', '전압 개폐성 칼슘 채널이 열리고 Ca²⁺가 말단 안으로 밀려 들어옵니다. 이것이 방출의 방아쇠입니다.'],
+        ['소포 융합 · 방출', '~0.2 ms', `SNARE 단백질이 시냅스 소포를 세포막에 융합시키고, 소포 하나에 담긴 수천 개의 ${nt.ko} 분자가 시냅스 틈으로 쏟아집니다.`],
+        ['확산 · 수용체 결합', '~0.5 ms', `${nt.ko} 분자가 약 20 nm의 틈을 확산해 건너 시냅스 후 막의 ${nt.receptor}에 결합합니다.`],
+        k === 'excitatory'
+          ? ['이온 유입 · 흥분성 전위', '~1–2 ms', `수용체 통로가 열려 ${nt.signal}이 일어나고, 막이 탈분극되며 흥분성 시냅스 후 전위(EPSP)가 생깁니다. 이런 신호가 충분히 모이면 다음 뉴런이 발화합니다.`]
+          : k === 'inhibitory'
+            ? ['이온 유입 · 억제성 전위', '~1–2 ms', '수용체 통로로 Cl⁻이 들어와 막이 과분극되고, 억제성 시냅스 후 전위(IPSP)가 다음 뉴런의 발화를 막습니다.']
+            : ['G단백질 · 2차 전령', '수십–수백 ms', `수용체가 G단백질을 활성화해 ${nt.signal}가 퍼지고, 이온 통로와 유전자 발현을 천천히, 오래 조절합니다. ${nt.effect}.`],
+        ['재흡수 · 분해 · 재활용', '수 ms', `남은 신경전달물질은 수송체로 재흡수되거나 효소로 분해되어 신호가 끝나고, 소포는 다시 채워져 다음 신호를 기다립니다.${nt.ko === '세로토닌' ? ' (SSRI 계열 항우울제가 막는 것이 바로 이 재흡수입니다.)' : ''}`],
+      ];
+      this.sheetTitle.textContent = `${nt.ko} 시냅스`;
+      this.sheetLive.textContent = '시냅스 · 약 1 µm';
+      this.microContent.innerHTML = `
+        <div class="insp-kicker-row">
+          <span class="insp-kicker" style="color:${nt.color}">SYNAPSE · ×100,000</span>
+          <span class="insp-metric">틈 약 20 nm</span>
+        </div>
+        <div class="insp-title">${nt.ko} 시냅스</div>
+        <div class="insp-latin">${nt.en} Synapse · ${regionName}</div>
+        <div class="micro-card">
+          <div><span>수용체</span><strong>${nt.receptor}</strong></div>
+          <div><span>시냅스 후 신호</span><strong>${nt.signal}</strong></div>
+          <div><span>작용</span><strong>${nt.effect}</strong></div>
+        </div>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>신호 전달 6단계 (실시간 동기화)</span></div>
+          <div class="stage-list">
+            ${stages
+              .map(
+                ([label, time, detail], i) => `
+              <button type="button" class="stage-item syn-stage" data-i="${i}">
+                <span class="stage-head"><span class="stage-label">${i + 1}. ${label}</span><span class="stage-time">${time}</span></span>
+                <span class="stage-detail">${detail}</span>
+              </button>`
+              )
+              .join('')}
+          </div>
+        </div>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>뇌과학 인사이트</span></div>
+          <div class="fact-note">시냅스 틈의 폭은 약 20 nm로, 머리카락 굵기의 4,000분의 1입니다. 신호가 이 틈을 건너는 데 걸리는 시간(시냅스 지연)은 약 0.5 ms입니다.</div>
+        </div>
+        <div class="micro-actions">
+          ${back}
+          <button type="button" class="micro-nav" data-level="1">← 신경망으로</button>
+        </div>`;
+      this.microContent.querySelectorAll<HTMLButtonElement>('.syn-stage').forEach((b) => {
+        b.addEventListener('click', () => {
+          this.scene.seekSynapseStage(Number(b.dataset.i));
+          this.setPlaying(false);
+          this.handleSynapseStage(Number(b.dataset.i));
+        });
+      });
+    }
+    this.microContent.querySelectorAll<HTMLButtonElement>('.micro-nav').forEach((b) => {
+      b.addEventListener('click', () => this.requestLevel(Number(b.dataset.level)));
+    });
+  }
+
+  private synapseStage = 0;
+
+  private handleSynapseStage(i: number): void {
+    this.synapseStage = i;
+    this.microContent.querySelectorAll<HTMLElement>('.syn-stage').forEach((el, idx) => {
+      el.classList.toggle('is-live', idx === i);
+      if (idx === i) el.setAttribute('aria-current', 'step');
+      else el.removeAttribute('aria-current');
+    });
+    if (this.level === 2) {
+      const label = this.microContent.querySelectorAll<HTMLElement>('.syn-stage .stage-label')[i]?.textContent ?? '';
+      this.sheetLive.textContent = `${i + 1}/6 · ${label.replace(/^\d+\.\s*/, '')}`;
+    }
+  }
+
+  private stepSynapseStage(delta: number): void {
+    const i = (this.synapseStage + delta + 6) % 6;
+    this.scene.seekSynapseStage(i);
+    this.setPlaying(false);
+    this.handleSynapseStage(i);
+  }
+
   /**
    * Keep the live stage visible inside the inspector, without touching page scroll and
    * without overriding the reader: skipped for a few seconds after they scroll the panel themselves.
@@ -750,6 +1004,7 @@ class CerebraApp {
   }
 
   private updateSheetLive(): void {
+    if (this.level > 0) return; // micro levels manage the sheet summary themselves
     // Stage labels already carry their own "1." prefix; drop it since the counter shows the step
     const label = this.liveStageLabels[this.liveStageIndex]?.replace(/^\d+\.\s*/, '');
     this.sheetLive.textContent = label
@@ -882,6 +1137,7 @@ class CerebraApp {
     this.setSheetSummary(reg.nameKo, [], reg.categoryKo);
     this.bindTimeline(0);
     this.syncHash();
+    this.refreshMicro();
 
     this.inspectorContent.querySelectorAll<HTMLButtonElement>('.jump-pathway').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1032,6 +1288,7 @@ class CerebraApp {
     this.setSheetSummary(pathway.nameKo, pathway.stages.map((s) => s.labelKo), pathway.categoryKo);
     this.bindTimeline(parseLatencyMs(pathway.stages[pathway.stages.length - 1].timeMs));
     this.syncHash();
+    this.refreshMicro();
 
     const eegCanvas = document.getElementById('eeg-canvas') as HTMLCanvasElement | null;
     if (eegCanvas) {
@@ -1239,6 +1496,7 @@ class CerebraApp {
     this.bindTimeline(parseLatencyMs(emotion.stages[emotion.stages.length - 1].timeMs));
     this.bindCompare(emotion);
     this.syncHash();
+    this.refreshMicro();
 
     const eegCanvas = document.getElementById('eeg-canvas') as HTMLCanvasElement | null;
     if (eegCanvas) {
