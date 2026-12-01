@@ -142,6 +142,12 @@ body {
   box-shadow: 0 0 0 1px rgba(232, 196, 122, 0.18), 0 6px 20px rgba(0, 0, 0, 0.45);
 }
 
+/* Pin of a structure hidden inside the opaque cortex (외피 해부 view) */
+.pin-label.visible.is-occluded:not(.is-selected):not(:hover) {
+  opacity: 0.5;
+  border-style: dashed;
+}
+
 /* Leader line from a label lifted out of a collision back down to its anchor */
 .pin-label.has-leader::after {
   content: '';
@@ -1118,6 +1124,7 @@ input[type='range']:focus-visible {
 body.no-webgl .bottom-dock .view-modes,
 body.no-webgl .bottom-dock .dock-divider,
 body.no-webgl #btn-labels,
+body.no-webgl #btn-lobes,
 body.no-webgl #btn-autorotate,
 body.no-webgl #btn-reset-cam {
   display: none;

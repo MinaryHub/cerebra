@@ -263,6 +263,15 @@ class CerebraApp {
       this.eeg.setSpeed(v);
     });
 
+    // Lobe colouring toggle
+    const lobesBtn = document.getElementById('btn-lobes')!;
+    lobesBtn.addEventListener('click', () => {
+      const on = lobesBtn.getAttribute('aria-pressed') !== 'true';
+      lobesBtn.setAttribute('aria-pressed', String(on));
+      lobesBtn.classList.toggle('active', on);
+      this.scene.setLobeColors(on);
+    });
+
     // Labels Toggle
     const labelsBtn = document.getElementById('btn-labels')!;
     labelsBtn.addEventListener('click', () => {

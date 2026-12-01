@@ -73,6 +73,7 @@ export class FallbackScene implements SceneController {
   public setShowLabels(_show: boolean): void {}
   public setAutoRotate(_enabled: boolean): void {}
   public relayout(): void {}
+  public setLobeColors(_on: boolean): void {}
 
   public dispose(): void {
     window.clearInterval(this.timer);

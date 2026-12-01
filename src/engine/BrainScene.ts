@@ -13,6 +13,7 @@ import {
 } from './BrainGeometry';
 import { NeuralPathwaySystem } from './NeuralPathways';
 import type { CascadeState } from './CascadeClock';
+import { MAX_HIGHLIGHTS, applyTissueShader, createTissueUniforms } from './TissueShader';
 import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '../data/neuroscience';
 
 export type ViewStyle = 'translucent' | 'split' | 'connectome' | 'cortex';
@@ -29,6 +30,8 @@ export interface SceneController {
   setAutoRotate(enabled: boolean): void;
   setPlaying(playing: boolean): void;
   setSpeed(multiplier: number): void;
+  /** Tint the cortex by lobe (frontal / parietal / temporal / occipital). */
+  setLobeColors(on: boolean): void;
   /** Jump the cascade to the start of a stage. */
   seekStage(index: number): void;
   /** Jump the cascade to a simulated time (ms since stimulus onset). */
@@ -111,8 +114,17 @@ export class BrainScene implements SceneController {
   private readonly rimMat: THREE.ShaderMaterial;
   private readonly cerebellumMat: THREE.MeshPhysicalMaterial;
   private readonly brainstemMat: THREE.MeshPhysicalMaterial;
+  /** Shared by cortex, cerebellum and brainstem tissue shaders. */
+  private readonly tissue = createTissueUniforms();
+  private realismGoal = 0;
+  private lobeGoal = 0;
 
   private readonly coreLight: THREE.PointLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly hemiSkyCool = new THREE.Color(0xdbeafe);
+  private readonly hemiSkyWarm = new THREE.Color(0xfff0e4);
+  private readonly hemiGroundCool = new THREE.Color(0x0f172a);
+  private readonly hemiGroundWarm = new THREE.Color(0x2b1a1c);
   private readonly rimLight: THREE.DirectionalLight;
   private readonly ambientStars: THREE.Points;
 
@@ -205,8 +217,8 @@ export class BrainScene implements SceneController {
     });
 
     // 4. Studio + Bioluminescent Lighting
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.72);
-    this.scene.add(hemiLight);
+    this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.72);
+    this.scene.add(this.hemiLight);
 
     const keyLight = new THREE.DirectionalLight(0xfff5e4, 1.65);
     keyLight.position.set(4.5, 5.5, 4.8);
@@ -336,6 +348,43 @@ export class BrainScene implements SceneController {
     this.brainstem = new THREE.Mesh(createBrainstemGeometry(), this.brainstemMat);
     this.brainstem.userData.regionId = 'brainstem';
     this.brainstem.renderOrder = 2;
+
+    // Living-tissue shading (active in 외피 해부 view), lobe tint and cortical highlights
+    for (const [mat, key] of [
+      [this.leftMat, 'cortex-l'],
+      [this.rightMat, 'cortex-r'],
+    ] as const) {
+      applyTissueShader(mat, this.tissue, {
+        crownMin: 0.18,
+        crownMax: 0.9,
+        vessels: true,
+        lobes: true,
+        highlights: true,
+        gyrusColor: '#f2cfc2',
+        sulcusColor: '#8c4b45',
+        cacheKey: key,
+      });
+    }
+    applyTissueShader(this.cerebellumMat, this.tissue, {
+      crownMin: 0.28,
+      crownMax: 0.77,
+      vessels: true,
+      lobes: false,
+      highlights: false,
+      gyrusColor: '#e7b9ac',
+      sulcusColor: '#7a3a37',
+      cacheKey: 'cerebellum',
+    });
+    applyTissueShader(this.brainstemMat, this.tissue, {
+      crownMin: 0.38,
+      crownMax: 0.8,
+      vessels: false,
+      lobes: false,
+      highlights: false,
+      gyrusColor: '#ead6ca',
+      sulcusColor: '#a07a6e',
+      cacheKey: 'brainstem',
+    });
 
     // Subcortical Limbic System
     const subData = createSubcorticalStructures();
@@ -577,6 +626,17 @@ export class BrainScene implements SceneController {
 
   public applyViewStyle(style: ViewStyle): void {
     this.viewStyle = style;
+    const realistic = style === 'cortex';
+    this.realismGoal = realistic ? 1 : 0;
+    for (const m of [this.leftMat, this.rightMat, this.cerebellumMat, this.brainstemMat]) {
+      // Moist pia: softer base, glossy clearcoat film and a faint warm sheen
+      m.roughness = realistic ? 0.62 : 0.34;
+      m.clearcoat = realistic ? 0.32 : 0.55;
+      m.clearcoatRoughness = realistic ? 0.38 : 0.28;
+      m.sheen = realistic ? 0.5 : 0;
+      m.sheenColor.set('#ffd6cc');
+      m.sheenRoughness = 0.45;
+    }
 
     if (style === 'translucent') {
       this.leftMat.opacity = 0.27;
@@ -615,17 +675,17 @@ export class BrainScene implements SceneController {
       this.pathways.setConnectomeIntensity(2.4);
       this.bloomPass.strength = 0.58;
     } else if (style === 'cortex') {
-      this.leftMat.opacity = 0.94;
+      this.leftMat.opacity = 1.0;
       this.leftMat.depthWrite = true;
-      this.rightMat.opacity = 0.94;
+      this.rightMat.opacity = 1.0;
       this.rightMat.depthWrite = true;
-      this.rimMat.uniforms.uOpacity.value = 0.20;
-      this.cerebellumMat.opacity = 0.95;
+      this.rimMat.uniforms.uOpacity.value = 0.07;
+      this.cerebellumMat.opacity = 1.0;
       this.cerebellumMat.depthWrite = true;
-      this.brainstemMat.opacity = 0.95;
+      this.brainstemMat.opacity = 1.0;
       this.brainstemMat.depthWrite = true;
       this.pathways.setConnectomeIntensity(0.45);
-      this.bloomPass.strength = 0.30;
+      this.bloomPass.strength = 0.24;
     }
   }
 
@@ -717,6 +777,46 @@ export class BrainScene implements SceneController {
     this.pathways.seekStage(index);
   }
 
+  public setLobeColors(on: boolean): void {
+    this.lobeGoal = on ? 1 : 0;
+  }
+
+  /**
+   * Feed the cortical surface highlights: selected > live stage > hovered > active cortical
+   * regions glow on the cortex itself, so they stay visible in the opaque 외피 해부 view.
+   */
+  private updateCorticalHighlights(elapsed: number): void {
+    const modeGain =
+      this.viewStyle === 'cortex' ? 0.7 : this.viewStyle === 'connectome' ? 0.25 : this.viewStyle === 'split' ? 0.5 : 0.6;
+    const beat = 0.5 + 0.5 * Math.sin(elapsed * 4.2);
+    const entries: { id: string; weight: number }[] = [];
+    for (const r of BRAIN_REGIONS) {
+      if (r.category !== 'cortex') continue;
+      let weight = 0;
+      if (r.id === this.selectedRegionId) weight = 1.0;
+      else if (r.id === this.liveStageRegion) weight = 0.75 + 0.25 * beat;
+      else if (r.id === this.hoveredRegionId) weight = 0.6;
+      else if (this.activeRegionIds.has(r.id)) weight = 0.3;
+      if (weight > 0) entries.push({ id: r.id, weight });
+    }
+    entries.sort((a, b) => b.weight - a.weight);
+
+    let n = 0;
+    const tmp = new THREE.Color();
+    for (const e of entries) {
+      const r = REGION_MAP.get(e.id)!;
+      tmp.set(r.color);
+      const sides = r.mirror && Math.abs(r.position[0]) > 0.05 ? [1, -1] : [1];
+      for (const sgn of sides) {
+        if (n >= MAX_HIGHLIGHTS) break;
+        this.tissue.uHlPos.value[n].set(r.position[0] * sgn, r.position[1], r.position[2], r.radius * 1.35);
+        this.tissue.uHlColor.value[n].set(tmp.r, tmp.g, tmp.b, e.weight * modeGain * 0.85);
+        n++;
+      }
+    }
+    this.tissue.uHlCount.value = n;
+  }
+
   public seekMs(tMs: number): void {
     this.pathways.seekMs(tMs);
   }
@@ -790,6 +890,11 @@ export class BrainScene implements SceneController {
       el.classList.toggle('is-selected', isSelected);
       el.classList.toggle('is-active', isActive && !isSelected);
       el.classList.toggle('is-live', region.id === this.liveStageRegion && !isSelected);
+      // In the opaque 외피 해부 view deep structures are hidden behind the cortex: mark their pins
+      el.classList.toggle(
+        'is-occluded',
+        this.viewStyle === 'cortex' && region.category !== 'cortex' && region.category !== 'hindbrain'
+      );
 
       if (!shouldShow) {
         el.classList.remove('visible');
@@ -925,6 +1030,15 @@ export class BrainScene implements SceneController {
     this.callbacks.onTimeline?.(cascade);
 
     this.updateSubcorticalEmissive(elapsed);
+    this.updateCorticalHighlights(elapsed);
+    this.tissue.uRealism.value += (this.realismGoal - this.tissue.uRealism.value) * 0.08;
+    this.tissue.uLobeMix.value += (this.lobeGoal - this.tissue.uLobeMix.value) * 0.08;
+    // Warm operating-room fill for the tissue view, cool observatory light otherwise
+    const rl = this.tissue.uRealism.value;
+    this.hemiLight.color.copy(this.hemiSkyCool).lerp(this.hemiSkyWarm, rl);
+    this.hemiLight.groundColor.copy(this.hemiGroundCool).lerp(this.hemiGroundWarm, rl);
+    this.hemiLight.intensity = 0.72 + 0.25 * rl;
+    this.rimLight.intensity = 1.25 - 0.75 * rl; // mood-tinted rim would otherwise cast blue/red onto tissue
     this.brainRoot.updateMatrixWorld();
     this.updateProjectedLabels();
 
