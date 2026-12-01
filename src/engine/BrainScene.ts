@@ -647,7 +647,7 @@ export class BrainScene implements SceneController {
   /**
    * Scrolling further once the camera is at its zoom limit asks to change scale:
    * past the closest distance → next level down (brain → network → synapse);
-   * past the farthest distance → back up. Three notches (each within 1.2 s of the last) are required.
+   * past the farthest distance → back up. Three notches (each within 2.5 s of the last) are required.
    */
   private handleWheel = (e: WheelEvent): void => {
     if (this.transitioning) return;
@@ -655,7 +655,7 @@ export class BrainScene implements SceneController {
     const atMin = dist <= this.controls.minDistance * 1.05;
     const atMax = dist >= this.controls.maxDistance * 0.96;
     const now = performance.now();
-    if (now - this.wheelT > 1200) this.wheelAcc = 0;
+    if (now - this.wheelT > 2500) this.wheelAcc = 0; // generous: slow devices deliver notches far apart
     this.wheelT = now;
     if (e.deltaY < 0 && atMin && this.level < 2) this.wheelAcc -= 1;
     else if (e.deltaY > 0 && atMax && this.level > 0) this.wheelAcc += 1;

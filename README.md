@@ -63,7 +63,13 @@
 ### 12. 감정 비교 — 신경전달물질 · 뇌파 · 관여 부위
 ![감정 비교](./screenshots/12-emotion-compare.jpg)
 
-### 13. 모바일 — 하단 시트로 보는 상세 정보
+### 13. 신경망 — 뉴런 사이를 달리는 활동전위 (×1,000)
+![신경망](./screenshots/15-neuron-network.jpg)
+
+### 14. 시냅스 — 신경전달물질 방출과 수용체 결합 (×100,000)
+![시냅스](./screenshots/16-synapse.jpg)
+
+### 15. 모바일 — 하단 시트로 보는 상세 정보
 <p>
   <img src="./screenshots/13-mobile.jpg" alt="모바일 화면" width="280" />
   <img src="./screenshots/14-mobile-sheet.jpg" alt="모바일 상세 시트" width="280" />

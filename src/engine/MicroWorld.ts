@@ -752,7 +752,7 @@ export class SynapseModel {
     this.scene.add(this.receptors);
 
     // Particles: neurotransmitter molecules, Ca²⁺, postsynaptic ions / messengers
-    this.nt = new ParticleSet(360, 0.15);
+    this.nt = new ParticleSet(360, 0.24);
     this.ntTarget = new Int32Array(360);
     this.ca = new ParticleSet(48, 0.17);
     this.ions = new ParticleSet(90, 0.16);
