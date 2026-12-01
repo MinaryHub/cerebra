@@ -157,6 +157,8 @@ ${SIMPLEX_GLSL}`
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+// Procedural height for bump mapping (micro relief of the pia + raised surface vessels)
+float tsBumpH = 0.0;
 {
   #ifdef USE_COLOR
   float tsCrown = clamp((vColor.r - ${opts.crownMin.toFixed(3)}) / ${(opts.crownMax - opts.crownMin).toFixed(3)}, 0.0, 1.0);
@@ -172,6 +174,7 @@ ${SIMPLEX_GLSL}`
     // Fine mottling of the pia mater
     float mottle = tsNoise(p * 11.0) * 0.5 + tsNoise(p * 27.0) * 0.25;
     tissue *= 1.0 + mottle * 0.07;
+    tsBumpH = (tsNoise(p * 38.0) * 0.5 + tsNoise(p * 85.0) * 0.25) * 0.12;
     tissue = mix(tissue, tissue * vec3(1.05, 0.93, 0.93), smoothstep(0.2, 0.8, tsNoise(p * 1.6) * 0.5 + 0.5) * 0.35);
     #ifdef TS_VESSELS
     // Surface veins: thin ridged-noise filaments, denser along sulci, plus a fine capillary web
@@ -179,13 +182,18 @@ ${SIMPLEX_GLSL}`
     vec3 q = p * 1.45 + 0.45 * vec3(tsNoise(p * 1.1 + 7.1), tsNoise(p * 1.1 - 3.7), tsNoise(p * 1.1 + 2.9));
     float vein = 1.0 - abs(tsNoise(q));
     float mask = smoothstep(0.05, 0.45, tsNoise(p * 0.8 + 5.3));
-    float big = smoothstep(0.935, 0.985, vein) * mask;
+    // Width varies along the vessel (tapering branches), wider than before so veins read clearly
+    float widthVar = 0.9 + 0.04 * tsNoise(p * 3.1 + 2.2);
+    float big = smoothstep(widthVar, widthVar + 0.07, vein) * mask;
     vec3 q2 = p * 3.6 + 0.3 * vec3(tsNoise(p * 2.7 - 1.3), tsNoise(p * 2.7 + 8.8), tsNoise(p * 2.7 + 4.1));
     float mask2 = smoothstep(0.15, 0.55, tsNoise(p * 1.7 - 9.1));
-    float twig = smoothstep(0.955, 0.99, 1.0 - abs(tsNoise(q2))) * mask2;
+    float twig = smoothstep(0.935, 0.985, 1.0 - abs(tsNoise(q2))) * mask2;
     float sulcBias = 0.6 + 0.4 * (1.0 - ao);
-    tissue = mix(tissue, ${glslColor('#5a1f35')}, big * 0.62 * sulcBias);
-    tissue = mix(tissue, ${glslColor('#7e2c3c')}, twig * 0.35 * sulcBias);
+    // Cortical veins: deoxygenated blood reads purple-blue through the thin vessel wall
+    tissue = mix(tissue, ${glslColor('#4b2443')}, big * 0.8 * sulcBias);
+    tissue = mix(tissue, ${glslColor('#7a2f43')}, twig * 0.5 * sulcBias);
+    // Vessels sit on top of the surface: raise them in the height field so they catch light
+    tsBumpH += big * 1.2 + twig * 0.5;
     #endif
     diffuseColor.rgb = mix(diffuseColor.rgb, tissue, uRealism);
   }
@@ -199,10 +207,30 @@ ${SIMPLEX_GLSL}`
 }`
       )
       .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+if (uRealism > 0.001) {
+  // Derivative bump mapping (three.js perturbNormalArb) driven by the procedural height above
+  vec3 tsSigX = normalize(dFdx(-vViewPosition));
+  vec3 tsSigY = normalize(dFdy(-vViewPosition));
+  vec3 tsR1 = cross(tsSigY, normal);
+  vec3 tsR2 = cross(normal, tsSigX);
+  float tsDet = dot(tsSigX, tsR1) * faceDirection;
+  vec2 tsDH = vec2(dFdx(tsBumpH), dFdy(tsBumpH)) * 0.9 * uRealism;
+  vec3 tsGrad = sign(tsDet) * (tsDH.x * tsR1 + tsDH.y * tsR2);
+  normal = normalize(abs(tsDet) * normal - tsGrad);
+}`
+      )
+      .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
 // Living tissue does not self-illuminate: fade the stylised blue emissive as realism rises
 totalEmissiveRadiance *= 1.0 - 0.9 * uRealism;
+// Subsurface-scattering stand-in: light bleeding through thin tissue warms grazing edges
+{
+  float tsRim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.5);
+  totalEmissiveRadiance += ${glslColor('#c2524a')} * tsRim * 0.16 * uRealism;
+}
 #ifdef TS_HIGHLIGHTS
 for (int i = 0; i < TS_MAX_HL; i++) {
   if (i >= uHlCount) break;
