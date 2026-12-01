@@ -16,6 +16,25 @@ import { NeuralSoundscape } from './ui/ambientAudio';
 
 type AppMode = 'anatomy' | 'pathways' | 'emotions';
 
+interface TourStep {
+  mode: 'pathways' | 'emotions';
+  id: string;
+  view: ViewStyle;
+}
+
+/** Guided tour "감각에서 감정까지": each scene plays one full cascade, then advances. */
+const TOUR: TourStep[] = [
+  { mode: 'pathways', id: 'vision', view: 'translucent' },
+  { mode: 'pathways', id: 'touch', view: 'translucent' },
+  { mode: 'pathways', id: 'hearing', view: 'cortex' },
+  { mode: 'pathways', id: 'memory', view: 'split' },
+  { mode: 'pathways', id: 'decision', view: 'connectome' },
+  { mode: 'emotions', id: 'joy', view: 'translucent' },
+  { mode: 'emotions', id: 'anger', view: 'translucent' },
+  { mode: 'emotions', id: 'sorrow', view: 'translucent' },
+  { mode: 'emotions', id: 'pleasure', view: 'translucent' },
+];
+
 class CerebraApp {
   private readonly scene: SceneController;
   private applyPlaying: () => void = () => {};
@@ -31,6 +50,11 @@ class CerebraApp {
   private autoRotate = true;
   private liveStageIndex = 0;
   private liveStageLabels: string[] = [];
+  private viewStyle: ViewStyle = 'translucent';
+  private lobes = false;
+  private compareEmotionId: string | null = null;
+  private tourIndex = -1; // -1 = tour inactive
+  private toastTimer = 0;
   private stageCount = 0;
   // Timeline bar elements (re-bound after each inspector render)
   private tlClock: HTMLElement | null = null;
@@ -125,6 +149,10 @@ class CerebraApp {
       top: topBar.offsetTop + topBar.offsetHeight + 8,
       bottom: Math.min(h, dock.offsetTop - 8),
     };
+    const tourBar = document.getElementById('tour-bar')!;
+    if (this.tourIndex >= 0 && tourBar.offsetHeight > 0) {
+      area.top = Math.max(area.top, tourBar.offsetTop + tourBar.offsetHeight + 8);
+    }
     if (document.body.classList.contains('immersive-mode')) return area;
 
     if (window.matchMedia('(max-width: 860px)').matches) {
@@ -157,9 +185,11 @@ class CerebraApp {
     const id = params.get('id');
     const view = params.get('view') as ViewStyle | null;
 
-    if (view && ['translucent', 'split', 'connectome', 'cortex'].includes(view)) {
-      this.setViewStyle(view);
-    }
+    // A link without `view` means the default view, not "whatever was showing before"
+    this.setViewStyle(view && ['translucent', 'split', 'connectome', 'cortex'].includes(view) ? view : 'translucent');
+    this.setLobes(params.get('lobes') === '1');
+    const cmp = params.get('cmp');
+    this.compareEmotionId = cmp && EMOTION_PROFILES.some((e) => e.id === cmp) ? cmp : null;
 
     if (mode === 'emotions') {
       if (id && EMOTION_PROFILES.some((e) => e.id === id)) this.activeEmotionId = id;
@@ -175,6 +205,106 @@ class CerebraApp {
     if (params.get('snap') === '1') {
       this.scene.snapToGoal();
     }
+  }
+
+  /**
+   * Mirror the current scene into the URL hash (replaceState: no history spam, no hashchange),
+   * so the address bar is always a shareable deep link.
+   */
+  private syncHash(): void {
+    const params = new URLSearchParams();
+    params.set('mode', this.mode);
+    params.set(
+      'id',
+      this.mode === 'anatomy' ? this.activeRegionId : this.mode === 'pathways' ? this.activePathwayId : this.activeEmotionId
+    );
+    if (this.viewStyle !== 'translucent') params.set('view', this.viewStyle);
+    if (this.lobes) params.set('lobes', '1');
+    if (this.mode === 'emotions' && this.compareEmotionId) params.set('cmp', this.compareEmotionId);
+    const hash = `#${params.toString()}`;
+    if (hash !== window.location.hash) history.replaceState(null, '', hash);
+  }
+
+  private showToast(message: string): void {
+    const toast = document.getElementById('toast')!;
+    toast.textContent = message;
+    toast.classList.add('visible');
+    window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => toast.classList.remove('visible'), 2200);
+  }
+
+  private async copyShareLink(): Promise<void> {
+    this.syncHash();
+    const url = window.location.href;
+    try {
+      await navigator.clipboard.writeText(url);
+      this.showToast('현재 장면 링크를 복사했습니다');
+    } catch {
+      // Clipboard API blocked (insecure context / permissions): fall back to a prompt
+      window.prompt('이 링크를 복사하세요', url);
+    }
+  }
+
+  private setLobes(on: boolean): void {
+    this.lobes = on;
+    const btn = document.getElementById('btn-lobes')!;
+    btn.setAttribute('aria-pressed', String(on));
+    btn.classList.toggle('active', on);
+    this.scene.setLobeColors(on);
+  }
+
+  /* =========================================================
+     GUIDED TOUR
+     ========================================================= */
+  private startTour(index = 0): void {
+    this.tourIndex = index;
+    document.getElementById('tour-bar')!.classList.remove('hidden');
+    document.getElementById('btn-tour')!.setAttribute('aria-pressed', 'true');
+    document.body.classList.add('tour-active');
+    this.scene.relayout();
+    this.showTourStep();
+  }
+
+  private stopTour(): void {
+    if (this.tourIndex < 0) return;
+    this.tourIndex = -1;
+    document.getElementById('tour-bar')!.classList.add('hidden');
+    document.getElementById('btn-tour')!.setAttribute('aria-pressed', 'false');
+    document.body.classList.remove('tour-active');
+    this.scene.relayout();
+  }
+
+  private showTourStep(): void {
+    const step = TOUR[this.tourIndex];
+    this.setViewStyle(step.view);
+    if (step.mode === 'pathways') this.activePathwayId = step.id;
+    else this.activeEmotionId = step.id;
+    this.setMode(step.mode);
+    this.setPlaying(true);
+
+    const title =
+      step.mode === 'pathways'
+        ? NEURAL_PATHWAYS.find((p) => p.id === step.id)!.nameKo
+        : EMOTION_PROFILES.find((e) => e.id === step.id)!.nameKo;
+    const caption =
+      step.mode === 'pathways'
+        ? NEURAL_PATHWAYS.find((p) => p.id === step.id)!.tagline
+        : EMOTION_PROFILES.find((e) => e.id === step.id)!.poeticTitle;
+    document.getElementById('tour-step')!.textContent = `${this.tourIndex + 1}/${TOUR.length}`;
+    document.getElementById('tour-title')!.textContent = title;
+    document.getElementById('tour-caption')!.textContent = caption;
+  }
+
+  private advanceTour(delta: number): void {
+    if (this.tourIndex < 0) return;
+    const next = this.tourIndex + delta;
+    if (next >= TOUR.length) {
+      this.stopTour();
+      this.showToast('가이드 투어를 마쳤습니다');
+      return;
+    }
+    this.tourIndex = Math.max(0, next);
+    this.showTourStep();
   }
 
   private bindControls(): void {
@@ -264,13 +394,32 @@ class CerebraApp {
     });
 
     // Lobe colouring toggle
-    const lobesBtn = document.getElementById('btn-lobes')!;
-    lobesBtn.addEventListener('click', () => {
-      const on = lobesBtn.getAttribute('aria-pressed') !== 'true';
-      lobesBtn.setAttribute('aria-pressed', String(on));
-      lobesBtn.classList.toggle('active', on);
-      this.scene.setLobeColors(on);
+    document.getElementById('btn-lobes')!.addEventListener('click', () => {
+      this.setLobes(!this.lobes);
+      this.syncHash();
     });
+
+    // Share current scene
+    document.getElementById('btn-share')!.addEventListener('click', () => void this.copyShareLink());
+
+    // Guided tour
+    document.getElementById('btn-tour')!.addEventListener('click', () => {
+      if (this.tourIndex >= 0) this.stopTour();
+      else this.startTour(0);
+    });
+    document.getElementById('tour-prev')!.addEventListener('click', () => this.advanceTour(-1));
+    document.getElementById('tour-next')!.addEventListener('click', () => this.advanceTour(1));
+    document.getElementById('tour-stop')!.addEventListener('click', () => this.stopTour());
+    // Any manual navigation ends the tour (programmatic selection never fires trusted clicks)
+    const endTourOnUserNav = (e: Event) => {
+      if (!e.isTrusted) return;
+      const t = e.target as HTMLElement;
+      if (t.closest('.selector-item, .mode-tab, .jump-region, .jump-pathway, .jump-emotion, .pin-label')) this.stopTour();
+    };
+    document.addEventListener('click', endTourOnUserNav, true);
+    document.addEventListener('keydown', (e) => {
+      if ((e.target as HTMLElement).closest?.('.mode-tab') && e.key.startsWith('Arrow')) this.stopTour();
+    }, true);
 
     // Labels Toggle
     const labelsBtn = document.getElementById('btn-labels')!;
@@ -315,12 +464,14 @@ class CerebraApp {
   }
 
   private setViewStyle(style: ViewStyle): void {
+    this.viewStyle = style;
     this.scene.applyViewStyle(style);
     document.querySelectorAll<HTMLButtonElement>('.view-modes .dock-btn').forEach((btn) => {
       const active = btn.dataset.view === style;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     });
+    this.syncHash();
   }
 
   public setMode(mode: AppMode): void {
@@ -357,6 +508,7 @@ class CerebraApp {
 
   private handleDirectRegionSelect(regionId: string): void {
     if (!REGION_MAP.has(regionId)) return;
+    this.stopTour();
     this.activeRegionId = regionId;
     if (this.mode !== 'anatomy') {
       this.setMode('anatomy');
@@ -382,6 +534,11 @@ class CerebraApp {
   }
 
   private handleLiveStageUpdate(stageIdx: number): void {
+    // Tour: one full cascade per scene. A wrap from the last stage back to 0 while playing = done.
+    if (this.tourIndex >= 0 && this.playing && stageIdx === 0 && this.stageCount > 1 && this.liveStageIndex === this.stageCount - 1) {
+      this.advanceTour(1);
+      return;
+    }
     this.liveStageIndex = stageIdx;
     const stageEls = this.inspectorContent.querySelectorAll<HTMLElement>('.stage-item');
     stageEls.forEach((el, idx) => {
@@ -433,6 +590,10 @@ class CerebraApp {
       this.lastTimelineMs = ms;
       this.tlClock.textContent = `t = ${ms} ms`;
       this.tlFill.style.transform = `scaleX(${(state.tMs / Math.max(1, state.totalMs)).toFixed(4)})`;
+    }
+    if (this.tourIndex >= 0) {
+      const fill = document.getElementById('tour-progress-fill');
+      if (fill) fill.style.transform = `scaleX(${((this.tourIndex + state.tMs / Math.max(1, state.totalMs)) / TOUR.length).toFixed(4)})`;
     }
     if (state.slowmo !== this.lastTimelineSlowmo && this.tlSlowmo) {
       this.lastTimelineSlowmo = state.slowmo;
@@ -677,6 +838,7 @@ class CerebraApp {
 
     this.setSheetSummary(reg.nameKo, [], reg.categoryKo);
     this.bindTimeline(0);
+    this.syncHash();
 
     this.inspectorContent.querySelectorAll<HTMLButtonElement>('.jump-pathway').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -825,6 +987,7 @@ class CerebraApp {
     this.bindInspectorRegionLinks();
     this.setSheetSummary(pathway.nameKo, pathway.stages.map((s) => s.labelKo), pathway.categoryKo);
     this.bindTimeline(parseLatencyMs(pathway.stages[pathway.stages.length - 1].timeMs));
+    this.syncHash();
 
     const eegCanvas = document.getElementById('eeg-canvas') as HTMLCanvasElement | null;
     if (eegCanvas) {
@@ -958,6 +1121,21 @@ class CerebraApp {
       </div>
 
       <div class="insp-section">
+        <div class="insp-section-title"><span>다른 감정과 비교</span></div>
+        <div class="chip-row compare-picker">
+          ${EMOTION_PROFILES.filter((e) => e.id !== emotion.id)
+            .map(
+              (e) => `
+            <button type="button" class="region-chip compare-pick" data-id="${e.id}" aria-pressed="${e.id === this.compareEmotionId}">
+              <span class="pin-dot" style="background:${e.color}"></span>${e.hanja} ${e.nameKo.replace(/^.*·\s*/, '')}
+            </button>`
+            )
+            .join('')}
+        </div>
+        <div class="compare-body"></div>
+      </div>
+
+      <div class="insp-section">
         <div class="insp-section-title">
           <span>감정 뇌파 파동 (EEG)</span>
           <span>${emotion.eegBand}</span>
@@ -1014,6 +1192,8 @@ class CerebraApp {
     this.bindInspectorRegionLinks();
     this.setSheetSummary(`${emotion.hanja} ${emotion.nameKo}`, emotion.stages.map((s) => s.labelKo), emotion.poeticTitle);
     this.bindTimeline(parseLatencyMs(emotion.stages[emotion.stages.length - 1].timeMs));
+    this.bindCompare(emotion);
+    this.syncHash();
 
     const eegCanvas = document.getElementById('eeg-canvas') as HTMLCanvasElement | null;
     if (eegCanvas) {
@@ -1025,6 +1205,86 @@ class CerebraApp {
       });
       this.eeg.attach(eegCanvas);
     }
+  }
+
+  /* =========================================================
+     EMOTION COMPARISON
+     ========================================================= */
+  private bindCompare(emotion: EmotionProfile): void {
+    if (this.compareEmotionId === emotion.id) this.compareEmotionId = null;
+    this.inspectorContent.querySelectorAll<HTMLButtonElement>('.compare-pick').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.id!;
+        this.compareEmotionId = this.compareEmotionId === id ? null : id;
+        this.inspectorContent.querySelectorAll<HTMLButtonElement>('.compare-pick').forEach((b) => {
+          b.setAttribute('aria-pressed', String(b.dataset.id === this.compareEmotionId));
+        });
+        this.renderCompare(emotion);
+        this.syncHash();
+      });
+    });
+    this.renderCompare(emotion);
+  }
+
+  /** Side-by-side neurochemistry, rhythm and circuit overlap of the current vs. a chosen emotion. */
+  private renderCompare(a: EmotionProfile): void {
+    const body = this.inspectorContent.querySelector<HTMLElement>('.compare-body');
+    if (!body) return;
+    const b = this.compareEmotionId ? EMOTION_PROFILES.find((e) => e.id === this.compareEmotionId) : undefined;
+    if (!b) {
+      body.innerHTML = `<p class="compare-empty">감정을 하나 고르면 신경전달물질·뇌파·관여 부위를 나란히 비교합니다.</p>`;
+      return;
+    }
+    const short = (e: EmotionProfile) => `${e.hanja} ${e.nameKo.replace(/^.*·\s*/, '')}`;
+    const names = [...new Set([...a.neurotransmitters, ...b.neurotransmitters].map((n) => n.nameKo))];
+    const level = (e: EmotionProfile, name: string) => e.neurotransmitters.find((n) => n.nameKo === name)?.level;
+    const bars = names
+      .map((name) => {
+        const la = level(a, name);
+        const lb = level(b, name);
+        const cell = (v: number | undefined, color: string) =>
+          `<div class="cmp-track"><div class="cmp-fill" style="width:${v ?? 0}%;background:${color}"></div></div>
+           <span class="cmp-val">${v === undefined ? '—' : `${v}%`}</span>`;
+        return `
+          <div class="cmp-row">
+            <span class="cmp-name">${name}</span>
+            <div class="cmp-pair">
+              <div class="cmp-line">${cell(la, a.color)}</div>
+              <div class="cmp-line">${cell(lb, b.color)}</div>
+            </div>
+          </div>`;
+      })
+      .join('');
+    const shared = a.activeRegions.filter((r) => b.activeRegions.includes(r));
+    const onlyA = a.activeRegions.filter((r) => !b.activeRegions.includes(r));
+    const onlyB = b.activeRegions.filter((r) => !a.activeRegions.includes(r));
+    const chips = (ids: string[]) =>
+      ids.length
+        ? ids
+            .map((id) => {
+              const r = REGION_MAP.get(id);
+              return r ? `<span class="cmp-chip"><span class="pin-dot" style="background:${r.color}"></span>${r.nameKo}</span>` : '';
+            })
+            .join('')
+        : '<span class="cmp-none">없음</span>';
+
+    body.innerHTML = `
+      <div class="cmp-legend">
+        <span><span class="pin-dot" style="background:${a.color}"></span>${short(a)}</span>
+        <span><span class="pin-dot" style="background:${b.color}"></span>${short(b)}</span>
+      </div>
+      <div class="cmp-bars">${bars}</div>
+      <table class="cmp-table">
+        <tr><th></th><th>${short(a)}</th><th>${short(b)}</th></tr>
+        <tr><td>뇌파</td><td>${a.eegBand}</td><td>${b.eegBand}</td></tr>
+        <tr><td>대표 주파수</td><td>${a.eegHz} Hz</td><td>${b.eegHz} Hz</td></tr>
+        <tr><td>심박</td><td>${a.heartRateBpm}</td><td>${b.heartRateBpm}</td></tr>
+      </table>
+      <div class="cmp-regions">
+        <div><span class="cmp-label">공통 관여 부위</span>${chips(shared)}</div>
+        <div><span class="cmp-label">${short(a)}에만</span>${chips(onlyA)}</div>
+        <div><span class="cmp-label">${short(b)}에만</span>${chips(onlyB)}</div>
+      </div>`;
   }
 
   private bindInspectorRegionLinks(): void {
