@@ -534,3 +534,240 @@ export function createSubcorticalStructures(): {
     regionMeshes,
   };
 }
+
+/* =========================================================
+   Eyes & Optic Apparatus
+   ========================================================= */
+
+/** Eyeball radius & centres in brain units (1 unit ≈ 4 cm: a 2.4 cm globe, 6.3 cm apart). */
+export const EYE_RADIUS = 0.29;
+// Tucked beneath the orbital surface of the frontal lobes, cornea near the frontal-pole plane
+export const EYE_CENTER: [number, number, number] = [0.68, -0.8, 1.86];
+const CHIASM: [number, number, number] = [0, -0.6, 0.5];
+const LGN: [number, number, number] = [0.28, 0.02, -0.14];
+
+export interface VisualApparatus {
+  root: THREE.Group;
+  /** Sclera meshes (pickable, userData.regionId = 'eye'). */
+  eyeMeshes: THREE.Mesh[];
+  materials: {
+    sclera: THREE.MeshPhysicalMaterial;
+    iris: THREE.MeshPhysicalMaterial;
+    cornea: THREE.MeshPhysicalMaterial;
+    nerve: THREE.MeshPhysicalMaterial;
+  };
+}
+
+function seeded(seed: number): () => number {
+  let s = seed;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+/** Sclera texture in sphere UV space (top row = front pole): white globe, limbus, fine vessels. */
+function createScleraTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, '#f6f1ec');
+  g.addColorStop(0.45, '#f1e6de');
+  g.addColorStop(1, '#e2c3b8');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  // Limbal shadow ring just outside the iris
+  const limbus = ctx.createLinearGradient(0, h * 0.14, 0, h * 0.24);
+  limbus.addColorStop(0, 'rgba(120,120,135,0.35)');
+  limbus.addColorStop(1, 'rgba(120,120,135,0)');
+  ctx.fillStyle = limbus;
+  ctx.fillRect(0, h * 0.14, w, h * 0.1);
+  // Conjunctival vessels: wandering red threads converging toward the limbus
+  const rand = seeded(7331);
+  for (let i = 0; i < 26; i++) {
+    let x = rand() * w;
+    let y = h * (0.42 + rand() * 0.3);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    const steps = 14 + Math.floor(rand() * 10);
+    for (let k = 0; k < steps && y > h * 0.2; k++) {
+      x += (rand() - 0.5) * 14;
+      y -= 4 + rand() * 6;
+      ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = `rgba(${150 + rand() * 40},${30 + rand() * 30},${35 + rand() * 25},${0.22 + rand() * 0.25})`;
+    ctx.lineWidth = 0.6 + rand() * 1.3;
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
+
+/** Iris texture in polar-unwrapped form (x = angle, y = radius from pupil centre). */
+function createIrisTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 128;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(w, h);
+  const rand = seeded(4242);
+  // Radial fibre strength per angular column (smoothed random walk → stromal streaks)
+  const fibre = new Float32Array(w);
+  let acc = 0;
+  for (let x = 0; x < w; x++) {
+    acc = acc * 0.6 + (rand() - 0.5);
+    fibre[x] = acc;
+  }
+  const inner = [176, 118, 58]; // amber collarette
+  const outer = [92, 62, 38]; // brown stroma
+  for (let y = 0; y < h; y++) {
+    const t = y / (h - 1); // 0 = pupil centre, 1 = limbus
+    for (let x = 0; x < w; x++) {
+      let r: number, gr: number, b: number;
+      if (t < 0.34) {
+        r = gr = b = 8; // pupil
+      } else {
+        const k = Math.min(1, (t - 0.34) / 0.6);
+        r = inner[0] + (outer[0] - inner[0]) * k;
+        gr = inner[1] + (outer[1] - inner[1]) * k;
+        b = inner[2] + (outer[2] - inner[2]) * k;
+        const streak = 1 + fibre[x] * 0.28 + Math.sin(x * 0.9 + t * 6) * 0.05;
+        const collarette = 1 + 0.25 * Math.exp(-(((t - 0.52) / 0.05) ** 2));
+        const pupilRuff = t < 0.38 ? 0.45 : 1;
+        const limbal = t > 0.86 ? 1 - (t - 0.86) * 4.5 : 1;
+        const m = streak * collarette * pupilRuff * Math.max(0.25, limbal);
+        r *= m;
+        gr *= m;
+        b *= m;
+      }
+      const i = (y * w + x) * 4;
+      img.data[i] = Math.min(255, r);
+      img.data[i + 1] = Math.min(255, gr);
+      img.data[i + 2] = Math.min(255, b);
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
+
+/** Sphere (or cap) whose pole faces +Z, so UV row 0 of a texture sits at the front pole. */
+function frontPoleSphere(r: number, wSeg: number, hSeg: number, thetaLength = Math.PI): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(r, wSeg, hSeg, 0, Math.PI * 2, 0, thetaLength);
+  geo.rotateX(Math.PI / 2);
+  return geo;
+}
+
+/**
+ * Both eyeballs (sclera, iris + pupil, corneal dome) and the optic apparatus:
+ * optic nerves → optic chiasm (partial decussation) → optic tracts → lateral geniculate nucleus.
+ */
+export function createVisualApparatus(): VisualApparatus {
+  const root = new THREE.Group();
+  root.name = 'VisualApparatus';
+
+  const sclera = new THREE.MeshPhysicalMaterial({
+    map: createScleraTexture(),
+    roughness: 0.3,
+    clearcoat: 1,
+    clearcoatRoughness: 0.06,
+    emissive: new THREE.Color('#000000'),
+    emissiveIntensity: 0,
+    transparent: true,
+  });
+  const iris = new THREE.MeshPhysicalMaterial({
+    map: createIrisTexture(),
+    roughness: 0.55,
+    transparent: true,
+  });
+  const cornea = new THREE.MeshPhysicalMaterial({
+    color: '#ffffff',
+    roughness: 0.02,
+    clearcoat: 1,
+    clearcoatRoughness: 0.02,
+    transparent: true,
+    opacity: 0.14,
+    depthWrite: false,
+  });
+  const nerve = new THREE.MeshPhysicalMaterial({
+    color: '#eadfcf',
+    roughness: 0.48,
+    clearcoat: 0.35,
+    sheen: 0.3,
+    sheenColor: new THREE.Color('#fff4e8'),
+    emissiveIntensity: 0,
+    transparent: true,
+  });
+
+  const R = EYE_RADIUS;
+  const scleraGeo = frontPoleSphere(R, 64, 48);
+  const irisGeo = frontPoleSphere(R * 1.004, 64, 16, 0.5);
+  // Corneal dome: smaller sphere cap whose rim meets the globe at the limbus and bulges forward
+  const corneaGeo = frontPoleSphere(R * 0.66, 48, 12, 0.92);
+  corneaGeo.translate(0, 0, R * 0.478);
+
+  const eyeMeshes: THREE.Mesh[] = [];
+  for (const side of [-1, 1] as const) {
+    const eye = new THREE.Group();
+    eye.position.set(EYE_CENTER[0] * side, EYE_CENTER[1], EYE_CENTER[2]);
+    // Slight outward divergence of the resting gaze
+    eye.rotation.y = side * 0.06;
+
+    const s = new THREE.Mesh(scleraGeo, sclera);
+    s.userData.regionId = 'eye';
+    s.renderOrder = 1;
+    const ir = new THREE.Mesh(irisGeo, iris);
+    ir.renderOrder = 1;
+    const co = new THREE.Mesh(corneaGeo, cornea);
+    co.renderOrder = 5;
+    eye.add(s, ir, co);
+    root.add(eye);
+    eyeMeshes.push(s);
+
+    // Optic nerve: back of the globe → chiasm
+    const eyeC = new THREE.Vector3(EYE_CENTER[0] * side, EYE_CENTER[1], EYE_CENTER[2]);
+    const toChiasm = new THREE.Vector3(...CHIASM).sub(eyeC).normalize();
+    const nerveStart = eyeC.clone().addScaledVector(toChiasm, R * 0.92);
+    const nerveCurve = new THREE.CatmullRomCurve3([
+      nerveStart,
+      new THREE.Vector3(side * 0.38, -0.71, 1.2),
+      new THREE.Vector3(side * 0.14, -0.62, 0.66),
+      new THREE.Vector3(side * 0.03, -0.6, 0.5),
+    ]);
+    const nerveMesh = new THREE.Mesh(new THREE.TubeGeometry(nerveCurve, 40, 0.042, 12, false), nerve);
+    nerveMesh.renderOrder = 1;
+    root.add(nerveMesh);
+
+    // Optic tract: chiasm → wraps posterolaterally around the cerebral peduncle → LGN
+    const tractCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.03, -0.6, 0.48),
+      new THREE.Vector3(side * 0.2, -0.56, 0.26),
+      new THREE.Vector3(side * 0.33, -0.38, 0.04),
+      new THREE.Vector3(LGN[0] * side, LGN[1], LGN[2]),
+    ]);
+    const tractMesh = new THREE.Mesh(new THREE.TubeGeometry(tractCurve, 40, 0.034, 10, false), nerve);
+    tractMesh.renderOrder = 1;
+    root.add(tractMesh);
+  }
+
+  // Optic chiasm: flattened X-shaped crossing plate
+  const chiasmGeo = new THREE.SphereGeometry(1, 24, 12);
+  chiasmGeo.scale(0.12, 0.035, 0.075);
+  const chiasm = new THREE.Mesh(chiasmGeo, nerve);
+  chiasm.position.set(...CHIASM);
+  chiasm.renderOrder = 1;
+  root.add(chiasm);
+
+  return { root, eyeMeshes, materials: { sclera, iris, cornea, nerve } };
+}

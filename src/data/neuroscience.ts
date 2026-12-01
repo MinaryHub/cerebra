@@ -1,6 +1,6 @@
 export type Vec3Tuple = [number, number, number];
 
-export type RegionCategory = 'cortex' | 'limbic' | 'subcortical' | 'hindbrain';
+export type RegionCategory = 'cortex' | 'limbic' | 'subcortical' | 'hindbrain' | 'sensory';
 
 export interface BrainRegion {
   id: string;
@@ -394,6 +394,28 @@ export const BRAIN_REGIONS: BrainRegion[] = [
     funFact: '우리가 느끼는 모든 희노애락의 화학적 불씨는 바로 뇌간 깊숙한 작은 신경핵들에서 솟아오릅니다.',
     cameraOffset: [3.2, -1.5, 2.2],
   },
+  {
+    id: 'eye',
+    nameKo: '안구 · 망막',
+    nameEn: 'Eye & Retina · Optic Nerve / Chiasm',
+    category: 'sensory',
+    categoryKo: '감각 기관 · 시각의 입구',
+    position: [0.68, -0.8, 1.86],
+    mirror: true,
+    radius: 0.3,
+    color: '#7dd3fc',
+    summary:
+      '빛을 전기 신호로 바꾸는 시각의 입구입니다. 망막은 발생 과정에서 뇌가 직접 뻗어 나와 만들어진 신경 조직으로, 시신경·시신경 교차·시삭을 거쳐 시상 외측슬상핵(LGN)으로 신호를 보냅니다.',
+    functions: [
+      '광수용체(막대·원뿔세포)의 광변환 — 빛 입자를 막전위 변화로 전환',
+      '망막 신경절세포의 명암 대비·움직임 사전 처리',
+      '시신경 교차에서 좌·우 시야 정보를 반대편 뇌로 재배열',
+    ],
+    neurotransmitters: ['글루탐산', '도파민 (아마크린 세포)', 'GABA · 글리신'],
+    funFact:
+      '시신경 교차에서는 각 눈의 코쪽 망막 섬유만 반대편으로 건너갑니다. 그래서 오른쪽 시야는 두 눈 모두 왼쪽 뇌가, 왼쪽 시야는 오른쪽 뇌가 처리합니다.',
+    cameraOffset: [2.4, -0.3, 4.8],
+  },
 ];
 
 export const REGION_MAP = new Map<string, BrainRegion>(
@@ -419,46 +441,56 @@ export const NEURAL_PATHWAYS: NeuralPathway[] = [
     eegAmplitude: 0.72,
     description:
       '망막의 광수용체에서 변환된 전기 신호는 시신경 교차와 시상(LGN)을 거쳐 후두엽 일차시각피질(V1)에 도착합니다. 이후 사물의 정체를 밝히는 복측 경로(What)와 위치를 파악하는 배측 경로(Where)로 나뉘어 전전두엽의 의식적 지각으로 통합됩니다.',
-    activeRegions: ['brainstem', 'thalamus', 'v1', 'ppc', 'pfc'],
+    activeRegions: ['eye', 'thalamus', 'v1', 'ppc', 'pfc'],
     stages: [
       {
+        regionId: 'eye',
+        labelKo: '1. 망막 광변환 · 시신경 교차',
+        timeMs: '20 ms',
+        detail:
+          '망막의 광수용체가 빛을 전기 신호로 바꾸고, 신경절세포의 축삭(시신경)이 시신경 교차에서 코쪽 섬유만 반대편으로 건너 좌·우 시야별로 재배열됩니다.',
+      },
+      {
         regionId: 'thalamus',
-        labelKo: '1. 시상 외측슬상핵 (LGN) 중계',
+        labelKo: '2. 시상 외측슬상핵 (LGN) 중계',
         timeMs: '35 ms',
         detail: '망막에서 들어온 좌·우 시야의 빛 신호가 시상에서 명암·대비별로 분류되어 후두엽으로 투사됩니다.',
       },
       {
         regionId: 'v1',
-        labelKo: '2. 일차시각피질 (V1) 해독',
+        labelKo: '3. 일차시각피질 (V1) 해독',
         timeMs: '65 ms',
         detail: '후두엽 시방사(Optic Radiation)를 통해 도착한 신호가 선분, 색채, 윤곽, 깊이로 정밀 분해됩니다.',
       },
       {
         regionId: 'ppc',
-        labelKo: '3. 배측·복측 시각 경로 통합',
+        labelKo: '4. 배측·복측 시각 경로 통합',
         timeMs: '105 ms',
         detail: '두정연합피질이 사물의 3D 위치와 움직임을 계산하고, 측두엽이 얼굴과 사물의 정체를 식별합니다.',
       },
       {
         regionId: 'pfc',
-        labelKo: '4. 전전두엽 의식적 자각',
+        labelKo: '5. 전전두엽 의식적 자각',
         timeMs: '140 ms',
         detail: '전전두엽이 ‘내가 지금 무엇을 보고 있는가’를 의식하고 시선 이동과 반응 행동을 결정합니다.',
       },
     ],
     tracts: [
-      // Optic nerve / anterior base to Thalamus (bilateral)
-      { from: [-0.32, -0.52, 0.92], to: [-0.28, 0.02, -0.14], control: [-0.25, -0.28, 0.35], stageIndex: 0 },
-      { from: [0.32, -0.52, 0.92], to: [0.28, 0.02, -0.14], control: [0.25, -0.28, 0.35], stageIndex: 0 },
+      // Optic nerves: back of each eye -> optic chiasm
+      { from: [-0.56, -0.76, 1.62], to: [-0.03, -0.6, 0.5], control: [-0.38, -0.71, 1.2], stageIndex: 0 },
+      { from: [0.56, -0.76, 1.62], to: [0.03, -0.6, 0.5], control: [0.38, -0.71, 1.2], stageIndex: 0 },
+      // Optic tracts: chiasm -> LGN (thalamus), around the cerebral peduncles
+      { from: [-0.03, -0.6, 0.48], to: [-0.28, 0.02, -0.14], control: [-0.33, -0.38, 0.04], stageIndex: 1 },
+      { from: [0.03, -0.6, 0.48], to: [0.28, 0.02, -0.14], control: [0.33, -0.38, 0.04], stageIndex: 1 },
       // Optic Radiation: Thalamus -> V1
-      { from: [-0.28, 0.02, -0.14], to: [-0.38, -0.04, -1.94], control: [-0.88, -0.12, -1.05], stageIndex: 1 },
-      { from: [0.28, 0.02, -0.14], to: [0.38, -0.04, -1.94], control: [0.88, -0.12, -1.05], stageIndex: 1 },
+      { from: [-0.28, 0.02, -0.14], to: [-0.38, -0.04, -1.94], control: [-0.88, -0.12, -1.05], stageIndex: 2 },
+      { from: [0.28, 0.02, -0.14], to: [0.38, -0.04, -1.94], control: [0.88, -0.12, -1.05], stageIndex: 2 },
       // Dorsal stream: V1 -> PPC
-      { from: [0.38, -0.04, -1.94], to: [0.88, 0.92, -0.96], control: [0.82, 0.56, -1.62], stageIndex: 2 },
-      { from: [-0.38, -0.04, -1.94], to: [-0.88, 0.92, -0.96], control: [-0.82, 0.56, -1.62], stageIndex: 2 },
+      { from: [0.38, -0.04, -1.94], to: [0.88, 0.92, -0.96], control: [0.82, 0.56, -1.62], stageIndex: 3 },
+      { from: [-0.38, -0.04, -1.94], to: [-0.88, 0.92, -0.96], control: [-0.82, 0.56, -1.62], stageIndex: 3 },
       // Superior Longitudinal Fasciculus: PPC -> PFC
-      { from: [0.88, 0.92, -0.96], to: [0.62, 0.36, 1.56], control: [0.96, 0.88, 0.32], stageIndex: 3 },
-      { from: [-0.88, 0.92, -0.96], to: [-0.62, 0.36, 1.56], control: [-0.96, 0.88, 0.32], stageIndex: 3 },
+      { from: [0.88, 0.92, -0.96], to: [0.62, 0.36, 1.56], control: [0.96, 0.88, 0.32], stageIndex: 4 },
+      { from: [-0.88, 0.92, -0.96], to: [-0.62, 0.36, 1.56], control: [-0.96, 0.88, 0.32], stageIndex: 4 },
     ],
     cameraPos: [3.8, 1.4, -3.5],
     cameraTarget: [0.0, 0.1, -0.2],
