@@ -702,7 +702,8 @@ export class NeuralPathwaySystem {
       for (const m of beacon.coreMeshes) {
         const mm = m.material as THREE.MeshBasicMaterial;
         mm.opacity = coreOpacity;
-        mm.color.copy(isSelected || isCurrentStage ? new THREE.Color('#ffffff').lerp(activeTint, 0.45) : activeTint);
+        if (isSelected || isCurrentStage) mm.color.setRGB(1, 1, 1).lerp(activeTint, 0.45);
+        else mm.color.copy(activeTint);
         m.scale.setScalar(coreScale);
       }
     }

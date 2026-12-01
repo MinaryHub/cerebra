@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fknoxxr%2Fcerebra-3d&project-name=cerebra-3d&repository-name=cerebra-3d">
+  <a href="https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fknoxxr%2Fcerebra&project-name=cerebra-3d&repository-name=cerebra-3d">
     <img src="https://vercel.com/button" alt="Deploy with Vercel" />
   </a>
 </p>

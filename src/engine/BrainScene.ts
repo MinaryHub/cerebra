@@ -170,7 +170,17 @@ export class BrainScene implements SceneController {
   private targetCoreColor = new THREE.Color('#38bdf8');
   private rightSplitProgress = 0;
 
-  private clock = new THREE.Clock();
+  private readonly timer = new THREE.Timer();
+  // Scratch objects reused every frame (no per-frame allocations / GC churn)
+  private readonly tmpV1 = new THREE.Vector3();
+  private readonly tmpV2 = new THREE.Vector3();
+  private readonly tmpV3 = new THREE.Vector3();
+  private readonly tmpColor = new THREE.Color();
+  // Adaptive resolution: drop pixel ratio when the GPU can't keep up
+  private pixelRatio = 1;
+  private frameAcc = 0;
+  private frameCount = 0;
+  private framesSeen = 0;
   private rafId = 0;
   private isPointerDown = false;
   private pointerDownPos = { x: 0, y: 0 };
@@ -195,9 +205,11 @@ export class BrainScene implements SceneController {
       antialias: true,
       alpha: false,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // Touch devices start at ≤1.5× (bloom + dense cortex at 3× DPR is too heavy for phones)
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, coarse ? 1.5 : 2);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(width, height, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -440,6 +452,8 @@ export class BrainScene implements SceneController {
 
     // 6. Subtle Bioluminescent Post-Processing Bloom
     this.composer = new EffectComposer(this.renderer);
+    this.composer.setPixelRatio(this.pixelRatio);
+    this.timer.connect(document); // pauses delta accumulation while the tab is hidden
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.44, 0.52, 0.58);
     this.composer.addPass(this.bloomPass);
@@ -884,7 +898,7 @@ export class BrainScene implements SceneController {
     entries.sort((a, b) => b.weight - a.weight);
 
     let n = 0;
-    const tmp = new THREE.Color();
+    const tmp = this.tmpColor;
     for (const e of entries) {
       const r = REGION_MAP.get(e.id)!;
       tmp.set(r.color);
@@ -941,9 +955,9 @@ export class BrainScene implements SceneController {
     if (!this.showLabels) return;
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
-    const proj = new THREE.Vector3();
-    const toPoint = new THREE.Vector3();
-    const camDir = new THREE.Vector3();
+    const proj = this.tmpV1;
+    const toPoint = this.tmpV2;
+    const camDir = this.tmpV3;
     this.camera.getWorldDirection(camDir);
 
     const { left, right, top, bottom } = this.safeArea;
@@ -1048,10 +1062,13 @@ export class BrainScene implements SceneController {
     }
   }
 
-  private animate = (): void => {
+  private animate = (time?: number): void => {
     this.rafId = requestAnimationFrame(this.animate);
-    const dt = Math.min(this.clock.getDelta(), 0.05);
-    const elapsed = this.clock.elapsedTime;
+    this.timer.update(time);
+    const rawDt = this.timer.getDelta();
+    const dt = Math.min(rawDt, 0.05);
+    const elapsed = this.timer.getElapsed();
+    this.adaptResolution(rawDt);
 
     // Subtle living breath float
     this.brainRoot.position.y = this.reducedMotion ? 0 : Math.sin(elapsed * 0.9) * 0.04;
@@ -1127,8 +1144,8 @@ export class BrainScene implements SceneController {
     this.rimLight.intensity = 1.25 - 0.75 * rl; // mood-tinted rim would otherwise cast blue/red onto tissue
     // Camera-relative key light: the fixed key comes from +x, leaving the left lateral surface
     // flat-lit. Raking light from the viewer's upper-left brings out gyri from any angle.
-    const camRight = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
-    const camUp = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1);
+    const camRight = this.tmpV1.setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const camUp = this.tmpV2.setFromMatrixColumn(this.camera.matrixWorld, 1);
     this.headLight.position
       .copy(this.camera.position)
       .addScaledVector(camRight, -3.2)
@@ -1141,6 +1158,27 @@ export class BrainScene implements SceneController {
     this.composer.render();
   };
 
+  /**
+   * Every ~90 frames, if the average frame time is worse than ~38 fps, step the pixel ratio
+   * down by 0.25 (never below 1). Only ever lowers, so it can't oscillate.
+   */
+  private adaptResolution(rawDt: number): void {
+    this.framesSeen++;
+    if (this.framesSeen < 120 || rawDt <= 0 || rawDt > 0.5) return; // skip warm-up / tab switches
+    this.frameAcc += rawDt;
+    this.frameCount++;
+    if (this.frameCount < 90) return;
+    const avg = this.frameAcc / this.frameCount;
+    this.frameAcc = 0;
+    this.frameCount = 0;
+    if (avg > 1 / 38 && this.pixelRatio > 1) {
+      this.pixelRatio = Math.max(1, this.pixelRatio - 0.25);
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this.composer.setPixelRatio(this.pixelRatio);
+      this.handleResize();
+    }
+  }
+
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
@@ -1150,6 +1188,7 @@ export class BrainScene implements SceneController {
     this.canvas.removeEventListener('pointerleave', this.handlePointerLeave);
     this.canvas.removeEventListener('pointercancel', this.handlePointerCancel);
     this.controls.dispose();
+    this.timer.dispose();
     this.renderer.dispose();
   }
 }
