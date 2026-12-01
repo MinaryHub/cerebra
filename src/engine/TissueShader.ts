@@ -46,6 +46,10 @@ export interface TissueOptions {
   sulcusColor: string;
   /** Unique key so three.js caches a distinct program per variant. */
   cacheKey: string;
+  /** Cerebellum: draw fine folia per-pixel as arcs around this object-space centre. */
+  foliaCenter?: [number, number, number];
+  /** Brainstem: transverse pontine fibres within this object-space y range. */
+  ponsY?: [number, number];
 }
 
 // Ashima / Stefan Gustavson 3D simplex noise (MIT)
@@ -112,6 +116,8 @@ export function applyTissueShader(
     opts.vessels ? '#define TS_VESSELS' : '',
     opts.lobes ? '#define TS_LOBES' : '',
     opts.highlights ? '#define TS_HIGHLIGHTS' : '',
+    opts.foliaCenter ? `#define TS_FOLIA vec3(${opts.foliaCenter.map((v) => v.toFixed(4)).join(', ')})` : '',
+    opts.ponsY ? `#define TS_PONS vec2(${opts.ponsY.map((v) => v.toFixed(4)).join(', ')})` : '',
     `#define TS_MAX_HL ${MAX_HIGHLIGHTS}`,
   ].join('\n');
 
@@ -159,6 +165,7 @@ ${SIMPLEX_GLSL}`
         `#include <color_fragment>
 // Procedural height for bump mapping (micro relief of the pia + raised surface vessels)
 float tsBumpH = 0.0;
+float tsStructBump = 0.0; // > 0 when fine anatomical relief (folia, pontine fibres) is drawn
 {
   #ifdef USE_COLOR
   float tsCrown = clamp((vColor.r - ${opts.crownMin.toFixed(3)}) / ${(opts.crownMax - opts.crownMin).toFixed(3)}, 0.0, 1.0);
@@ -186,17 +193,41 @@ float tsBumpH = 0.0;
     float widthVar = 0.9 + 0.04 * tsNoise(p * 3.1 + 2.2);
     float big = smoothstep(widthVar, widthVar + 0.07, vein) * mask;
     vec3 q2 = p * 3.6 + 0.3 * vec3(tsNoise(p * 2.7 - 1.3), tsNoise(p * 2.7 + 8.8), tsNoise(p * 2.7 + 4.1));
-    float mask2 = smoothstep(0.15, 0.55, tsNoise(p * 1.7 - 9.1));
+    float mask2 = smoothstep(0.3, 0.65, tsNoise(p * 1.7 - 9.1));
     float twig = smoothstep(0.935, 0.985, 1.0 - abs(tsNoise(q2))) * mask2;
     float sulcBias = 0.6 + 0.4 * (1.0 - ao);
     // Cortical veins: deoxygenated blood reads purple-blue through the thin vessel wall
     tissue = mix(tissue, ${glslColor('#4b2443')}, big * 0.8 * sulcBias);
-    tissue = mix(tissue, ${glslColor('#7a2f43')}, twig * 0.5 * sulcBias);
+    tissue = mix(tissue, ${glslColor('#7a2f43')}, twig * 0.28 * sulcBias);
     // Vessels sit on top of the surface: raise them in the height field so they catch light
     tsBumpH += big * 1.2 + twig * 0.5;
     #endif
     diffuseColor.rgb = mix(diffuseColor.rgb, tissue, uRealism);
   }
+
+  #ifdef TS_FOLIA
+  {
+    // Cerebellar folia: thin transverse leaves (polar angle from a vertical axis), separated by
+    // narrow fissures; gentle noise makes them waver and occasionally branch like real folia
+    vec3 fd = p - TS_FOLIA;
+    float fpol = acos(clamp(fd.y / max(length(vec3(fd.x * 0.7, fd.y, fd.z)), 1e-4), -1.0, 1.0));
+    float fw = sin(fpol * 90.0 + tsNoise(p * 2.2) * 1.8);
+    float crease = smoothstep(0.45, 0.98, -fw);
+    diffuseColor.rgb *= 1.0 - crease * 0.5;
+    tsBumpH += (0.5 + 0.5 * fw) * 0.4;
+    tsStructBump = 1.0;
+  }
+  #endif
+  #ifdef TS_PONS
+  {
+    // Transverse pontine fibres wrapping the front of the pons
+    float band = smoothstep(TS_PONS.x, TS_PONS.x + 0.06, p.y) * (1.0 - smoothstep(TS_PONS.y - 0.06, TS_PONS.y, p.y));
+    float fib = sin(p.y * 170.0 + tsNoise(p * 7.0) * 0.8);
+    diffuseColor.rgb *= 1.0 - band * smoothstep(0.3, 1.0, -fib) * 0.14;
+    tsBumpH += band * (0.5 + 0.5 * fib) * 0.12;
+    tsStructBump = max(tsStructBump, band);
+  }
+  #endif
 
   #ifdef TS_LOBES
   if (uLobeMix > 0.001) {
@@ -209,14 +240,14 @@ float tsBumpH = 0.0;
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-if (uRealism > 0.001) {
+if (uRealism > 0.001 || tsStructBump > 0.0) {
   // Derivative bump mapping (three.js perturbNormalArb) driven by the procedural height above
   vec3 tsSigX = normalize(dFdx(-vViewPosition));
   vec3 tsSigY = normalize(dFdy(-vViewPosition));
   vec3 tsR1 = cross(tsSigY, normal);
   vec3 tsR2 = cross(normal, tsSigX);
   float tsDet = dot(tsSigX, tsR1) * faceDirection;
-  vec2 tsDH = vec2(dFdx(tsBumpH), dFdy(tsBumpH)) * 0.9 * uRealism;
+  vec2 tsDH = vec2(dFdx(tsBumpH), dFdy(tsBumpH)) * 0.9 * max(uRealism, tsStructBump * 0.6);
   vec3 tsGrad = sign(tsDet) * (tsDH.x * tsR1 + tsDH.y * tsR2);
   normal = normalize(abs(tsDet) * normal - tsGrad);
 }`

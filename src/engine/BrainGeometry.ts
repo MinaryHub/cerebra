@@ -407,8 +407,16 @@ function computeCavity(geo: THREE.BufferGeometry, blur: number): Float32Array {
 /**
  * Generates an anatomically sculpted Cerebellum (two hemispheres + vermis + fine horizontal folia).
  */
+/**
+ * Object-space centre of the cerebellar folia field. Folia follow the polar angle from a
+ * vertical axis through this point, so they run as parallel transverse lines from behind and
+ * from the side; the unavoidable convergence points sit on the top (under the occipital lobe)
+ * and the underside, where they are hidden.
+ */
+export const CEREBELLUM_FOLIA_CENTER: [number, number, number] = [0, -0.05 - 1.02, -0.1 - 1.22];
+
 export function createCerebellumGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, 160, 160);
+  const geo = new THREE.SphereGeometry(1, 192, 160);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
   const v = new THREE.Vector3();
@@ -419,33 +427,46 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
     const ny = v.y;
     const nz = v.z;
 
-    // Bilobed butterfly-like transverse contour (central vermis indentation)
-    const vermisPinch = 1.0 - 0.24 * Math.exp(-(nx * nx) / 0.08);
+    // Two hemispheres joined by a narrow vermis, with the posterior cerebellar notch at the midline
+    const vermis = Math.exp(-(nx * nx) / 0.035);
+    const posterior = Math.max(0, -nz);
+    const pinch = 1.0 - vermis * (0.14 + 0.24 * posterior);
 
-    let x = nx * 1.08;
-    let y = ny * 0.56 * vermisPinch;
-    let z = nz * 0.68 * vermisPinch;
+    let x = nx * 1.12;
+    let y = ny * 0.58 * pinch;
+    let z = nz * 0.7 * pinch;
 
-    // Slightly flatter superior tentorial surface, rounder inferior lobes
+    // Hemispheres bulge inferolaterally (tonsils / biventral lobules)
+    const hemi = Math.exp(-((Math.abs(nx) - 0.55) ** 2) / 0.12);
+    y -= hemi * Math.max(0, -ny) * 0.07;
+
+    // Flatter, sloping superior (tentorial) surface
     if (ny > 0) {
-      y *= 0.85;
-      z += ny * 0.08;
+      y *= 0.8;
+      z += ny * 0.06;
     }
 
-    // Anterior indentation where cerebellum wraps around brainstem pons
+    // Anterior indentation where the cerebellum wraps around the pons
     if (nz > 0.2) {
       const notch = Math.exp(-(nx * nx) / 0.16) * (nz - 0.2);
       z -= notch * 0.35;
     }
 
-    // Characteristic fine horizontal cerebellar folia (parallel ridges)
-    const warp = 0.08 * noise3D(x * 2.5, y * 2.5, z * 2.5);
-    // Fine, tightly packed folia (thin leaves separated by narrow fissures)
-    const foliaWave = Math.sin((y + warp) * 78.0 + Math.abs(x) * 5.0);
-    const folia = Math.pow(0.5 + 0.5 * foliaWave, 0.6);
-    // Primary fissure: a deeper horizontal cleft every few folia
-    const lobular = Math.pow(0.5 + 0.5 * Math.sin((y + warp * 1.5) * 13.0), 6.0);
-    const disp = (folia - 0.6) * 0.02 - lobular * 0.016;
+    // Lobules: bands of constant polar angle from a vertical axis (same field as the fine folia
+    // drawn per-pixel in the shader) — transverse, parallel bands on the visible surfaces.
+    const warp = 0.25 * noise3D(x * 2.5, y * 2.5, z * 2.5);
+    const dxl = x * 0.7;
+    const dyl = y + 0.05;
+    const dzl = z + 0.1;
+    const polar = Math.acos(Math.max(-1, Math.min(1, dyl / (Math.hypot(dxl, dyl, dzl) || 1))));
+    const lob = 0.5 + 0.5 * Math.sin(polar * 22 + warp);
+    const fissure = Math.pow(1 - lob, 6);
+    // Deep horizontal fissure running around the lateral circumference
+    const horiz =
+      Math.exp(-(((y + 0.02) / 0.035) ** 2)) *
+      sat((Math.abs(nx) - 0.25) / 0.35) *
+      sat((0.25 - nz) / 0.4);
+    const disp = (lob - 0.5) * 0.014 - fissure * 0.018 - horiz * 0.05;
 
     const dir = new THREE.Vector3(x, y, z).normalize();
     x += dir.x * disp;
@@ -455,7 +476,7 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
     // Position nestled beneath the occipital lobes
     pos.setXYZ(i, x, y - 1.02, z - 1.22);
 
-    const shade = 0.32 + folia * 0.56 * (1 - lobular * 0.6);
+    const shade = 0.42 + 0.28 * lob * (1 - fissure * 0.4) - horiz * 0.2;
     colors[i * 3] = shade * 0.88;
     colors[i * 3 + 1] = shade * 0.92;
     colors[i * 3 + 2] = shade * 1.0;
@@ -470,7 +491,7 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
  * Generates an organic Brainstem (Midbrain -> anterior bulging Pons -> tapering Medulla).
  */
 export function createBrainstemGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.32, 0.19, 1.72, 40, 48, false);
+  const geo = new THREE.CylinderGeometry(0.32, 0.19, 1.72, 72, 72, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
   const v = new THREE.Vector3();
@@ -494,6 +515,21 @@ export function createBrainstemGeometry(): THREE.BufferGeometry {
       z += ponsEnv * 0.22 * Math.max(0, (z + 0.05) / 0.35);
     }
     x *= 1.0 + ponsEnv * 0.38;
+
+    // Medulla surface anatomy: anterior median fissure, the paired pyramids beside it,
+    // and the olives bulging further laterally (angle measured from the anterior midline)
+    const med = sat((0.44 - t) / 0.12);
+    if (med > 0) {
+      const theta = Math.atan2(x, z);
+      const at = Math.abs(theta);
+      const r0 = Math.hypot(x, z) || 1;
+      const pyramid = Math.exp(-(((at - 0.24) / 0.12) ** 2)) * 0.03;
+      const fissure = Math.exp(-((theta / 0.06) ** 2)) * 0.022;
+      const olive = Math.exp(-(((at - 0.78) / 0.17) ** 2) - ((t - 0.27) / 0.08) ** 2) * 0.05;
+      const k = 1 + ((pyramid - fissure) * med + olive) / r0;
+      x *= k;
+      z *= k;
+    }
 
     // Subtle organic curve backward as brainstem descends into spinal cord
     const curveZ = -0.34 - (1 - t) * 0.22 + ponsEnv * 0.08;
@@ -939,4 +975,67 @@ export function createVisualApparatus(): VisualApparatus {
   root.add(chiasm);
 
   return { root, eyeMeshes, materials: { sclera, iris, cornea, nerve } };
+}
+
+/**
+ * Vertebral arteries → basilar artery along the anterior pons → posterior cerebral arteries.
+ * The path is sampled from the actual anterior surface of the brainstem mesh so the vessels
+ * lie on it. Shown in the realistic tissue view.
+ */
+export function createBrainstemArteries(stem: THREE.BufferGeometry): { root: THREE.Group; material: THREE.MeshPhysicalMaterial } {
+  const pos = stem.attributes.position as THREE.BufferAttribute;
+  // Front-most z of the midline strip, per height
+  const frontZ = (y: number, xc = 0): number => {
+    let best = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      if (Math.abs(pos.getY(i) - y) < 0.03 && Math.abs(pos.getX(i) - xc) < 0.035) best = Math.max(best, pos.getZ(i));
+    }
+    return Number.isFinite(best) ? best : -0.2;
+  };
+
+  const material = new THREE.MeshPhysicalMaterial({
+    color: '#9c2530',
+    roughness: 0.35,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.2,
+    transparent: true,
+    opacity: 0,
+  });
+  const root = new THREE.Group();
+  root.name = 'BrainstemArteries';
+  const tube = (pts: THREE.Vector3[], r: number) => {
+    const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, r, 10, false), material);
+    m.renderOrder = 2;
+    root.add(m);
+  };
+
+  // Basilar artery: pontomedullary junction → top of the pons
+  const basilar: THREE.Vector3[] = [];
+  for (let y = -1.44; y <= -0.84; y += 0.06) basilar.push(new THREE.Vector3(0, y, frontZ(y) + 0.03));
+  tube(basilar, 0.035);
+  const top = basilar[basilar.length - 1];
+  const bottom = basilar[0];
+
+  for (const side of [-1, 1]) {
+    // Vertebral arteries converge from the lateral medulla
+    const vert: THREE.Vector3[] = [];
+    for (let k = 0; k <= 5; k++) {
+      const s = k / 5;
+      const y = -1.98 + s * (bottom.y + 0.02 + 1.98);
+      const x = side * (0.15 * (1 - s) + 0.012);
+      vert.push(new THREE.Vector3(x, y, frontZ(y, x) + 0.025));
+    }
+    tube(vert, 0.028);
+    // Posterior cerebral arteries wrap posterolaterally around the midbrain
+    tube(
+      [
+        top.clone(),
+        new THREE.Vector3(side * 0.16, top.y + 0.05, top.z - 0.02),
+        new THREE.Vector3(side * 0.34, top.y + 0.08, top.z - 0.16),
+        new THREE.Vector3(side * 0.42, top.y + 0.1, top.z - 0.42),
+      ],
+      0.024
+    );
+  }
+  return { root, material };
 }
