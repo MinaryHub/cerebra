@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '../data/neuroscience';
 import { CascadeClock, type CascadeState } from './CascadeClock';
+import { Tractography } from './Tractography';
 
 interface ActiveTractVisual {
   curve: THREE.CatmullRomCurve3;
@@ -81,6 +82,40 @@ function rightCortexWeight(p: THREE.Vector3): number {
 
 const smooth01 = (t: number) => t * t * (3 - 2 * t);
 
+/** Comet-tail length (sprites) and spacing along the tract (curve parameter units). */
+const TRAIL = 10;
+const TRAIL_STEP = 0.018;
+/** Synaptic-arrival burst pool. */
+const BURST_POOL = 6;
+const BURST_SPARKS = 16;
+const BURST_LIFE = 1.0;
+
+interface Burst {
+  ring: THREE.Sprite;
+  sparks: THREE.Sprite[];
+  velocities: THREE.Vector3[];
+  origin: THREE.Vector3;
+  age: number; // < 0 = idle
+}
+
+/** Soft luminous ring for the shockwave (offscreen canvas, no assets). */
+function createRingTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(size / 2, size / 2, size * 0.28, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(255,255,255,0)');
+  g.addColorStop(0.5, 'rgba(255,255,255,1)');
+  g.addColorStop(0.72, 'rgba(255,255,255,0.5)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class NeuralPathwaySystem {
   public readonly root = new THREE.Group();
   public readonly connectomeGroup = new THREE.Group();
@@ -98,7 +133,7 @@ export class NeuralPathwaySystem {
 
   private activeTracts: ActiveTractVisual[] = [];
   private beacons = new Map<string, RegionBeacon>();
-  private ambientFibers: THREE.Line[] = [];
+  private tractography!: Tractography;
   private ambientPulses: {
     curve: THREE.CatmullRomCurve3;
     sprite: THREE.Sprite;
@@ -109,6 +144,9 @@ export class NeuralPathwaySystem {
   }[] = [];
   private splitOffset = 0;
   private connectomeIntensity = 1;
+  private readonly burstGroup = new THREE.Group();
+  private readonly bursts: Burst[] = [];
+  private lastBurstStage = -1;
   private motionScale = 1;
 
   private primaryColor = new THREE.Color('#38bdf8');
@@ -131,6 +169,8 @@ export class NeuralPathwaySystem {
 
     this.buildAmbientConnectome();
     this.buildRegionBeacons();
+    this.buildBursts();
+    this.root.add(this.burstGroup);
 
     // Neurotransmitter & Synaptic Particle Field
     this.particleGeo = new THREE.BufferGeometry();
@@ -192,130 +232,12 @@ export class NeuralPathwaySystem {
   }
 
   /**
-   * Creates 74 organic white-matter DTI-inspired connectome fiber tracts inside the brain
-   * (commissural corpus callosum fans, longitudinal fasciculi, corona radiata, cerebellar tracts).
+   * DTI-style tractography: several hundred streamlines along the major white-matter bundles,
+   * coloured by fibre direction, with light flowing along them (see Tractography).
    */
   private buildAmbientConnectome(): void {
-    const fiberPairs: [Vec3Tuple, Vec3Tuple, Vec3Tuple][] = [];
-
-    // 1. Transcallosal commissural fibers connecting left & right hemispheres through corpus callosum
-    const zSteps = [-0.85, -0.58, -0.32, -0.06, 0.22, 0.48, 0.74, 0.96];
-    for (const z of zSteps) {
-      const yArch = 0.36 - Math.abs(z) * 0.16;
-      const spreadX = 1.05 - Math.abs(z) * 0.25;
-      const endY = 0.78 - Math.abs(z) * 0.28;
-      fiberPairs.push([
-        [-spreadX, endY, z * 1.35],
-        [spreadX, endY, z * 1.35],
-        [0, yArch, z * 0.85],
-      ]);
-      // Lateral projection fan
-      fiberPairs.push([
-        [-spreadX * 1.15, 0.18, z * 1.15],
-        [spreadX * 1.15, 0.18, z * 1.15],
-        [0, yArch + 0.08, z * 0.82],
-      ]);
-    }
-
-    // 2. Bilateral intra-hemispheric association tracts (SLF, ILF, Uncinate, Cingulum, Corona Radiata)
-    for (const side of [-1, 1] as const) {
-      // Superior Longitudinal Fasciculus (Frontal <-> Parietal/Occipital)
-      for (let k = 0; k < 4; k++) {
-        const yOff = 0.22 + k * 0.20;
-        const xOff = side * (0.62 + (3 - k) * 0.14);
-        fiberPairs.push([
-          [side * (0.48 + k * 0.08), yOff - 0.1, 1.48 - k * 0.12],
-          [side * (0.45 + k * 0.09), yOff - 0.15, -1.56 + k * 0.12],
-          [xOff, yOff + 0.36, -0.05],
-        ]);
-      }
-
-      // Inferior Longitudinal & Uncinate Fasciculus (Temporal <-> Occipital & Frontal)
-      fiberPairs.push([
-        [side * 0.44, -0.08, -1.72],
-        [side * 1.15, -0.42, 0.46],
-        [side * 1.06, -0.35, -0.62],
-      ]);
-      fiberPairs.push([
-        [side * 1.02, -0.44, 0.56],
-        [side * 0.52, -0.18, 1.46],
-        [side * 0.76, -0.22, 1.06],
-      ]);
-
-      // Corona Radiata (Brainstem/Thalamus fanning up to entire cortex)
-      const crownTargets: Vec3Tuple[] = [
-        [side * 0.62, 1.16, 0.68],
-        [side * 0.86, 1.16, 0.14],
-        [side * 0.88, 1.12, -0.32],
-        [side * 0.78, 0.94, -0.96],
-        [side * 0.42, 0.24, -1.78],
-        [side * 1.24, -0.08, -0.18],
-      ];
-      for (const tgt of crownTargets) {
-        fiberPairs.push([
-          [side * 0.12, -1.18, -0.36],
-          tgt,
-          [side * 0.36, 0.08, tgt[2] * 0.3],
-        ]);
-      }
-
-      // Cerebellar peduncle arcs
-      fiberPairs.push([
-        [side * 0.14, -0.98, -0.38],
-        [side * 0.68, -1.04, -1.34],
-        [side * 0.48, -0.96, -0.92],
-      ]);
-    }
-
-    fiberPairs.forEach(([from, to, ctrl], idx) => {
-      const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(...from),
-        new THREE.Vector3(...ctrl),
-        new THREE.Vector3(...to),
-      ]);
-      const pts = curve.getPoints(32);
-      const geo = new THREE.BufferGeometry().setFromPoints(pts);
-      // Callosal / right-hemisphere fibre ends ride along with the split right hemisphere
-      const wFrom = from[0] > 0.3 ? 1 : 0;
-      const wTo = to[0] > 0.3 ? 1 : 0;
-      const shift = new Float32Array(pts.length);
-      for (let k = 0; k < pts.length; k++) shift[k] = wFrom + (wTo - wFrom) * smooth01(k / (pts.length - 1));
-      geo.setAttribute('aShift', new THREE.BufferAttribute(shift, 1));
-      const mat = new THREE.LineBasicMaterial({
-        color: idx % 3 === 0 ? 0x6ec3e8 : 0x94a9c9,
-        transparent: true,
-        opacity: 0.14,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      patchSplitMaterial(mat);
-      const line = new THREE.Line(geo, mat);
-      this.ambientFibers.push(line);
-      this.connectomeGroup.add(line);
-
-      // Subtle background neural firing sparks on every 3rd fiber
-      if (idx % 3 === 0) {
-        const sMat = new THREE.SpriteMaterial({
-          map: this.sparkTexture,
-          color: idx % 6 === 0 ? 0xe8c47a : 0x38bdf8,
-          transparent: true,
-          opacity: 0.48,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        const sprite = new THREE.Sprite(sMat);
-        sprite.scale.setScalar(0.11);
-        this.connectomeGroup.add(sprite);
-        this.ambientPulses.push({
-          curve,
-          sprite,
-          speed: 0.14 + (idx % 5) * 0.035,
-          offset: (idx * 0.173) % 1,
-          wFrom,
-          wTo,
-        });
-      }
-    });
+    this.tractography = new Tractography(splitUniform);
+    this.connectomeGroup.add(this.tractography.object);
   }
 
   /**
@@ -378,6 +300,76 @@ export class NeuralPathwaySystem {
     }
   }
 
+  private buildBursts(): void {
+    const ringTex = createRingTexture();
+    for (let b = 0; b < BURST_POOL; b++) {
+      const ring = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: ringTex, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false })
+      );
+      ring.visible = false;
+      this.burstGroup.add(ring);
+      const sparks: THREE.Sprite[] = [];
+      const velocities: THREE.Vector3[] = [];
+      for (let k = 0; k < BURST_SPARKS; k++) {
+        const sp = new THREE.Sprite(
+          new THREE.SpriteMaterial({ map: this.sparkTexture, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false })
+        );
+        sp.visible = false;
+        this.burstGroup.add(sp);
+        sparks.push(sp);
+        velocities.push(new THREE.Vector3());
+      }
+      this.bursts.push({ ring, sparks, velocities, origin: new THREE.Vector3(), age: -1 });
+    }
+  }
+
+  /** Synaptic arrival: an expanding shockwave ring and a spray of sparks at a region. */
+  private spawnBurst(origin: THREE.Vector3, color: THREE.Color): void {
+    const b = this.bursts.reduce((best, cur) => (cur.age < 0 ? cur : best.age < 0 ? best : cur.age > best.age ? cur : best));
+    b.age = 0;
+    b.origin.copy(origin);
+    const hot = color.clone().lerp(new THREE.Color('#ffffff'), 0.35);
+    (b.ring.material as THREE.SpriteMaterial).color.copy(hot);
+    b.ring.position.copy(origin);
+    b.ring.visible = true;
+    const sparks = this.motionScale < 1 ? 0 : BURST_SPARKS; // reduced motion: ring only
+    b.sparks.forEach((sp, k) => {
+      sp.visible = k < sparks;
+      (sp.material as THREE.SpriteMaterial).color.copy(hot);
+      // Random direction on the sphere, varied speed
+      const u = Math.random() * 2 - 1;
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(1 - u * u);
+      b.velocities[k].set(r * Math.cos(a), u, r * Math.sin(a)).multiplyScalar(0.35 + Math.random() * 0.45);
+      sp.position.copy(origin);
+    });
+  }
+
+  private updateBursts(dt: number): void {
+    for (const b of this.bursts) {
+      if (b.age < 0) continue;
+      b.age += dt;
+      const t = b.age / BURST_LIFE;
+      if (t >= 1) {
+        b.age = -1;
+        b.ring.visible = false;
+        b.sparks.forEach((sp) => (sp.visible = false));
+        continue;
+      }
+      const ease = 1 - Math.pow(1 - t, 3);
+      b.ring.scale.setScalar(0.12 + 0.95 * ease);
+      (b.ring.material as THREE.SpriteMaterial).opacity = 1.0 * (1 - t) * (1 - t);
+      // Sparks decelerate (drag) and fade
+      const travel = (1 - Math.exp(-b.age * 3.2)) / 3.2;
+      b.sparks.forEach((sp, k) => {
+        if (!sp.visible) return;
+        sp.position.copy(b.origin).addScaledVector(b.velocities[k], travel);
+        sp.scale.setScalar(0.09 * (1 - 0.5 * t));
+        (sp.material as THREE.SpriteMaterial).opacity = 0.95 * Math.pow(1 - t, 1.5);
+      });
+    }
+  }
+
   public getClickableMeshes(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
     for (const b of this.beacons.values()) {
@@ -394,9 +386,8 @@ export class NeuralPathwaySystem {
   /** Ambient fibres are dimmed while an active circuit is shown, so they don't compete with it. */
   private applyConnectomeOpacity(): void {
     const k = this.connectomeIntensity * (this.activeTracts.length > 0 ? 0.55 : 1);
-    for (const line of this.ambientFibers) {
-      (line.material as THREE.LineBasicMaterial).opacity = 0.22 * k;
-    }
+    // Tractography is the star of the connectome view and a quiet halo elsewhere
+    this.tractography.setIntensity(Math.min(1.6, 0.42 * k));
     for (const p of this.ambientPulses) {
       (p.sprite.material as THREE.SpriteMaterial).opacity = Math.min(0.92, 0.58 * k);
     }
@@ -416,6 +407,7 @@ export class NeuralPathwaySystem {
   }): void {
     this.clearActiveCircuit();
     this.clock.configure(config.stageTimesMs, config.stageRegions.length);
+    this.lastBurstStage = -1;
 
     this.primaryColor = new THREE.Color(config.color);
     this.secondaryColor = new THREE.Color(config.secondaryColor);
@@ -493,17 +485,18 @@ export class NeuralPathwaySystem {
         this.activeGroup.add(head);
 
         const trail: THREE.Sprite[] = [];
-        for (let tr = 0; tr < 4; tr++) {
+        // Comet tail: many small, closely spaced glows tapering in size and brightness
+        for (let tr = 0; tr < TRAIL; tr++) {
           const trMat = new THREE.SpriteMaterial({
             map: this.glowTexture,
             color: col.clone(),
             transparent: true,
-            opacity: 0.65 - tr * 0.14,
+            opacity: 0,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
           });
           const ts = new THREE.Sprite(trMat);
-          ts.scale.setScalar(0.18 - tr * 0.03);
+          ts.scale.setScalar(0.17 * (1 - (0.75 * tr) / TRAIL));
           this.activeGroup.add(ts);
           trail.push(ts);
         }
@@ -607,7 +600,8 @@ export class NeuralPathwaySystem {
     }
     const cascade = this.clock.getState();
 
-    // 1. Ambient connectome pulses
+    // 1. Ambient connectome: light flowing along the tractography fibres
+    this.tractography.update(elapsed * (0.35 + 0.65 * this.motionScale));
     const pt = new THREE.Vector3();
     for (const ap of this.ambientPulses) {
       const u = (elapsed * ap.speed * 0.45 + ap.offset) % 1;
@@ -618,6 +612,23 @@ export class NeuralPathwaySystem {
 
     // 2. Staged pathway / emotion wave: stage lengths follow real conduction latencies
     const currentStage = cascade.stageIndex;
+
+    // Synaptic arrival burst when the cascade reaches a new stage's region
+    if (currentStage !== this.lastBurstStage) {
+      this.lastBurstStage = currentStage;
+      const rid = this.stageRegions[currentStage];
+      const beacon = rid ? this.beacons.get(rid) : undefined;
+      const reg = rid ? REGION_MAP.get(rid) : undefined;
+      if (beacon && reg && this.activeTracts.length > 0) {
+        const tint = this.primaryColor.clone().lerp(new THREE.Color(reg.color), 0.5);
+        for (let k = 0; k < beacon.coreMeshes.length; k++) {
+          const o = beacon.coreMeshes[k].position.clone();
+          o.x = beacon.baseX[k] + (beacon.shifts[k] ? this.splitOffset : 0);
+          this.spawnBurst(o, tint);
+        }
+      }
+    }
+    this.updateBursts(dt);
 
     for (const tract of this.activeTracts) {
       // Smooth wave prominence when the cascade reaches this tract's stage
@@ -637,13 +648,15 @@ export class NeuralPathwaySystem {
         (p.head.material as THREE.SpriteMaterial).opacity = 0.55 + 0.45 * prominence;
 
         for (let tr = 0; tr < p.trail.length; tr++) {
-          const tu = Math.max(0, u - (tr + 1) * 0.042);
+          const tuRaw = u - (tr + 1) * TRAIL_STEP;
+          const tu = Math.max(0, tuRaw);
           tract.curve.getPointAt(tu, pt);
           pt.x += this.splitOffset * (tract.wFrom + (tract.wTo - tract.wFrom) * smooth01(tu));
           p.trail[tr].position.copy(pt);
-          const fade = u < 0.04 ? u / 0.04 : 1.0;
+          // Tail segments not yet "born" (before the tract start) stay hidden instead of stacking up
+          const born = tuRaw < 0 ? 0 : 1;
           (p.trail[tr].material as THREE.SpriteMaterial).opacity =
-            (0.55 - tr * 0.12) * (0.45 + 0.55 * prominence) * fade;
+            0.55 * Math.pow(1 - tr / TRAIL, 1.4) * (0.45 + 0.55 * prominence) * born;
         }
       }
     }

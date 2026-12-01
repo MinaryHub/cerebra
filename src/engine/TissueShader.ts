@@ -53,7 +53,7 @@ export interface TissueOptions {
 }
 
 // Ashima / Stefan Gustavson 3D simplex noise (MIT)
-const SIMPLEX_GLSL = /* glsl */ `
+export const SIMPLEX_GLSL = /* glsl */ `
 vec3 tsMod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
 vec4 tsMod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
 vec4 tsPermute(vec4 x) { return tsMod289(((x * 34.0) + 1.0) * x); }

@@ -4,6 +4,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import type { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import {
   createBrainstemGeometry,
   createCerebellumGeometry,
@@ -16,6 +17,8 @@ import {
   type VisualApparatus,
 } from './BrainGeometry';
 import { NeuralPathwaySystem } from './NeuralPathways';
+import { Cosmos } from './Cosmos';
+import { createCinematicPass } from './CinematicPass';
 import type { CascadeState } from './CascadeClock';
 import { MAX_HIGHLIGHTS, applyTissueShader, createTissueUniforms } from './TissueShader';
 import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '../data/neuroscience';
@@ -142,6 +145,8 @@ export class BrainScene implements SceneController {
   /** Key light that follows the camera (upper-left of view) so every side shows its relief. */
   private readonly headLight = new THREE.DirectionalLight(0xfff2e6, 0);
   private readonly ambientStars: THREE.Points;
+  private readonly cosmos = new Cosmos();
+  private readonly cinematic: ShaderPass;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2(-99, -99);
@@ -344,6 +349,9 @@ export class BrainScene implements SceneController {
           float medialMask = smoothstep(0.08, 0.36, vAbsX);
           float alpha = fresnel * (0.35 + 0.65 * gyri) * medialMask * uOpacity;
           vec3 col = mix(uColor, vec3(0.95, 0.92, 0.85), gyri * 0.35);
+          // Thin-film iridescence: a faint rainbow fringe that shifts with viewing angle
+          vec3 irid = 0.5 + 0.5 * cos(6.2831 * (fresnel * 1.35 + vec3(0.0, 0.33, 0.67)));
+          col = mix(col, irid, 0.22 * smoothstep(0.15, 0.8, fresnel));
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -460,6 +468,8 @@ export class BrainScene implements SceneController {
     // Subtle deep-space background dust (very sparse, quiet observatory depth)
     this.ambientStars = this.createBackgroundDust();
     this.scene.add(this.ambientStars);
+    // Deep-space backdrop: mood-tinted nebula + twinkling stars
+    this.scene.add(this.cosmos.root);
 
     // 6. Subtle Bioluminescent Post-Processing Bloom
     this.composer = new EffectComposer(this.renderer);
@@ -469,6 +479,10 @@ export class BrainScene implements SceneController {
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.44, 0.52, 0.58);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+    // Cinematic finish after tone mapping: chromatic aberration, vignette, grain, grade
+    this.cinematic = createCinematicPass();
+    this.cinematic.uniforms.uResolution.value.set(width * this.pixelRatio, height * this.pixelRatio);
+    this.composer.addPass(this.cinematic);
 
     // 7. Create 3D Projected Label Pins
     this.initLabelElements();
@@ -601,6 +615,7 @@ export class BrainScene implements SceneController {
     this.renderer.setSize(w, h, false);
     this.composer.setSize(w, h);
     this.bloomPass.setSize(w, h);
+    this.cinematic.uniforms.uResolution.value.set(w * this.pixelRatio, h * this.pixelRatio);
     this.relayout(true); // also refreshes the view offset + projection matrix
   };
 
@@ -1084,6 +1099,9 @@ export class BrainScene implements SceneController {
     // Subtle living breath float
     this.brainRoot.position.y = this.reducedMotion ? 0 : Math.sin(elapsed * 0.9) * 0.04;
     if (!this.reducedMotion) this.ambientStars.rotation.y = elapsed * 0.012;
+    const ambientTime = this.reducedMotion ? 0 : elapsed;
+    this.cosmos.update(ambientTime, this.targetCoreColor, this.pixelRatio);
+    this.cinematic.uniforms.uTime.value = ambientTime;
 
     // Smooth hemisphere split-cutaway interpolation
     const splitGoal = this.viewStyle === 'split' ? 1 : 0;
