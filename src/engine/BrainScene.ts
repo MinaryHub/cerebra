@@ -354,9 +354,8 @@ export class BrainScene implements SceneController {
       this.pickProxies.push(proxy);
     }
 
-    // Gyri-conforming 3D anatomical surface patches built from the EXACT same hemisphere geometry
-    // (guarantees zero z-fighting or gyri crown poke-through between cortex and territory patches!)
-    const corticalData = createCorticalTerritoryMeshes(leftGeo, rightGeo);
+    // Gyri-conforming 3D anatomical surface patches (high-res, zero z-fighting) + closed 3D volumetric slabs (inner depth & cut walls)
+    const corticalData = createCorticalTerritoryMeshes(leftGeo, rightGeo, leftLightGeo, rightLightGeo);
     this.leftCorticalGroup = corticalData.leftGroup;
     this.rightCorticalGroup = corticalData.rightGroup;
     this.corticalPatches = corticalData.patches;
@@ -1242,6 +1241,9 @@ export class BrainScene implements SceneController {
     for (let i = 0; i < this.corticalPatches.length; i++) {
       const p = this.corticalPatches[i];
       const isFrontSide = (p.side === 1 && rightInFront) || (p.side === -1 && !rightInFront);
+      const volBase = (isFrontSide ? 14.15 : 11.40) + i * 0.04;
+      p.volumeBackMesh.renderOrder = volBase;
+      p.volumeFrontMesh.renderOrder = volBase + 0.02;
       p.mesh.renderOrder = (isFrontSide ? 30 : 20) + i * 0.05;
     }
   }
@@ -1250,8 +1252,10 @@ export class BrainScene implements SceneController {
     const slowPulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(elapsed * 1.5);
     const livePulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(elapsed * 2.2);
 
-    // 1. Cortical Surface Territory Patches (real gyri-conforming shapes!)
+    // 1. Cortical Regions: Outer Gyri Contour + Watertight 3D Volumetric Solid Slabs
     const atlasOn = this.showAtlasMap;
+    const isOpaqueCortex = this.viewStyle === 'cortex';
+    const hasFocusedRegion = this.selectedRegionId !== null;
     for (const patch of this.corticalPatches) {
       const id = patch.regionId;
       const isSelected = id === this.selectedRegionId;
@@ -1259,30 +1263,42 @@ export class BrainScene implements SceneController {
       const isActive = this.activeRegionIds.has(id);
       const isLive = id === this.liveStageRegion && this.stageRegions.length > 0;
 
-      let targetFill = atlasOn ? 0.16 : 0.0;
-      let targetBorder = atlasOn ? 0.34 : 0.0;
-      let targetGlow = atlasOn ? 0.18 : 0.0;
+      // When a specific region is focused in Anatomy mode, keep other atlas volumes subtle so the focused volume pops clearly
+      let targetFill = atlasOn ? (hasFocusedRegion ? 0.06 : 0.14) : 0.0;
+      let targetBorder = atlasOn ? (hasFocusedRegion ? 0.16 : 0.36) : 0.0;
+      let targetGlow = atlasOn ? (hasFocusedRegion ? 0.08 : 0.20) : 0.0;
+      let targetVol = atlasOn ? (hasFocusedRegion ? 0.13 : 0.36) : 0.0;
       let targetPulseVal = 0.0;
 
       if (isActive) {
-        targetFill = isLive ? 0.44 : 0.26;
-        targetBorder = isLive ? 0.86 : 0.56;
-        targetGlow = isLive ? 0.58 : 0.32;
+        targetFill = isLive ? 0.38 : 0.22;
+        targetBorder = isLive ? 0.86 : 0.58;
+        targetGlow = isLive ? 0.56 : 0.32;
+        targetVol = isLive ? 0.74 : 0.48;
         targetPulseVal = isLive ? livePulse * 0.55 : slowPulse * 0.25;
       }
       if (isSelected) {
-        targetFill = 0.52;
-        targetBorder = 0.92;
-        targetGlow = 0.65;
+        targetFill = 0.44;
+        targetBorder = 0.94;
+        targetGlow = 0.68;
+        targetVol = 0.90;
         targetPulseVal = slowPulse * 0.45;
       } else if (isHovered) {
-        targetFill = Math.max(targetFill, 0.40);
+        targetFill = Math.max(targetFill, 0.34);
         targetBorder = Math.max(targetBorder, 0.82);
         targetGlow = Math.max(targetGlow, 0.48);
+        targetVol = Math.max(targetVol, 0.68);
       }
 
-      if (this.viewStyle === 'cortex' && (isSelected || isActive || isHovered)) {
-        targetFill = Math.min(0.72, targetFill * 1.18);
+      if (isOpaqueCortex) {
+        // Opaque tissue covers interior: hide inner 3D volume slab and strengthen outer surface tint
+        targetVol = 0.0;
+        if (isSelected || isActive || isHovered) {
+          targetFill = Math.min(0.72, targetFill * 1.32);
+        }
+      } else {
+        // Keep outer skin lightly tinted so eye sees straight through into 3D cut walls & inner floor
+        targetFill *= 0.60;
       }
 
       const u = patch.material.uniforms;
@@ -1290,8 +1306,21 @@ export class BrainScene implements SceneController {
       u.uBorderOpacity.value += (targetBorder - u.uBorderOpacity.value) * 0.10;
       u.uGlow.value += (targetGlow - u.uGlow.value) * 0.10;
       u.uPulse.value += (targetPulseVal - u.uPulse.value) * 0.10;
-
       patch.mesh.visible = u.uFillOpacity.value > 0.004 || u.uBorderOpacity.value > 0.004 || atlasOn;
+
+      const vb = patch.volumeBackMat.uniforms;
+      const vf = patch.volumeFrontMat.uniforms;
+      const nextVol = vf.uVolumeOpacity.value + (targetVol - vf.uVolumeOpacity.value) * 0.10;
+      vb.uVolumeOpacity.value = nextVol;
+      vf.uVolumeOpacity.value = nextVol;
+      vb.uGlow.value = u.uGlow.value;
+      vf.uGlow.value = u.uGlow.value;
+      vb.uPulse.value = u.uPulse.value;
+      vf.uPulse.value = u.uPulse.value;
+
+      const volVisible = nextVol > 0.004;
+      patch.volumeBackMesh.visible = volVisible;
+      patch.volumeFrontMesh.visible = volVisible;
     }
 
     // 2. Sculpted Deep Subcortical Limbic Organs
@@ -1303,19 +1332,19 @@ export class BrainScene implements SceneController {
 
       for (const m of meshes) {
         const mat = m.material as THREE.MeshPhysicalMaterial;
-        let targetIntensity = this.showAtlasMap ? 0.24 : 0.12;
-        let targetOpacity = this.viewStyle === 'split' ? 0.42 : this.showAtlasMap ? 0.36 : 0.18;
+        let targetIntensity = this.showAtlasMap ? 0.30 : 0.14;
+        let targetOpacity = this.viewStyle === 'split' ? 0.46 : this.showAtlasMap ? 0.52 : 0.22;
 
         if (isActive) {
           targetIntensity = isLive ? 0.76 + 0.20 * livePulse : 0.48 + 0.12 * slowPulse;
-          targetOpacity = isLive ? 0.88 : 0.72;
+          targetOpacity = isLive ? 0.88 : 0.74;
         }
         if (isSelected) {
           targetIntensity = 0.82 + 0.18 * slowPulse;
-          targetOpacity = 0.92;
+          targetOpacity = 0.94;
         } else if (isHovered) {
           targetIntensity = Math.max(targetIntensity, 0.68);
-          targetOpacity = Math.max(targetOpacity, 0.82);
+          targetOpacity = Math.max(targetOpacity, 0.84);
         }
 
         if (this.viewStyle === 'cortex' && !isSelected && !isActive) {
