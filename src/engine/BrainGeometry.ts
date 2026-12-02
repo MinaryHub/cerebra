@@ -686,29 +686,34 @@ function createCorticalVolumeMaterial(colorHex: string, isFrontPass: boolean): T
         float isFloor = step(1.5, vFaceType);
         float isCap = 1.0 - isWall - isFloor;
 
-        // Cortical gray-matter band (near surface) -> translucent white-matter depth gradient
-        float grayBand = 1.0 - smoothstep(0.18, 0.48, vDepthT);
-        float outerEdgeRim = 1.0 - smoothstep(0.0, 0.11, vDepthT);
-        float innerEdgeRim = smoothstep(0.87, 1.0, vDepthT);
-        // Subtle anatomical depth contours along cut walls so thickness is unmistakably legible
-        float d1 = (vDepthT - 0.32) / 0.032;
-        float d2 = (vDepthT - 0.66) / 0.032;
-        float strata1 = exp(-(d1 * d1));
-        float strata2 = exp(-(d2 * d2));
-        float strata = (strata1 * 0.55 + strata2 * 0.35);
+        // Cortical gray-matter ribbon (follows outer gyri undulations) -> fibrous white-matter core
+        float ribbonEdge = 0.24 + 0.14 * vGyri;
+        float grayBand = 1.0 - smoothstep(ribbonEdge - 0.06, ribbonEdge + 0.08, vDepthT);
+        float outerEdgeRim = 1.0 - smoothstep(0.0, 0.09, vDepthT);
+        float innerEdgeRim = smoothstep(0.89, 1.0, vDepthT);
+        // Gray/white matter junction contour + deep laminar reference band + subtle radial fibers
+        float d1 = (vDepthT - ribbonEdge) / 0.026;
+        float d2 = (vDepthT - 0.68) / 0.030;
+        float junctionLine = exp(-(d1 * d1));
+        float deepBand = exp(-(d2 * d2));
+        float fiberGrain = 0.5 + 0.5 * sin(vGyri * 42.0 + vDepthT * 14.0);
+        float whiteFibers = (1.0 - grayBand) * fiberGrain * 0.14;
+        float strata = junctionLine * 0.65 + deepBand * 0.30;
 
-        vec3 warmHighlight = mix(uColor, vec3(1.0, 0.97, 0.90), 0.48);
-        vec3 deepCoreCol = mix(uColor * 0.62, uColor, 0.45 + 0.55 * grayBand);
+        vec3 warmHighlight = mix(uColor, vec3(1.0, 0.97, 0.90), 0.50);
+        vec3 grayMatterCol = mix(uColor, warmHighlight, 0.18 + 0.24 * vGyri);
+        vec3 whiteMatterCol = mix(uColor * 0.56, vec3(0.88, 0.92, 0.98), 0.18 + whiteFibers);
+        vec3 wallBase = mix(whiteMatterCol, grayMatterCol, grayBand);
 
         // Per-face volumetric coloring & alpha
-        vec3 wallCol = mix(deepCoreCol, warmHighlight, clamp(outerEdgeRim * 0.62 + innerEdgeRim * 0.48 + strata * 0.35 + fresnel * 0.25, 0.0, 1.0));
-        wallCol *= (0.56 + 0.54 * ndotl + uGlow * 0.48 + uPulse * 0.16);
-        float wallAlpha = uVolumeOpacity * (0.56 + 0.26 * grayBand + 0.26 * fresnel + 0.28 * outerEdgeRim + 0.22 * innerEdgeRim + 0.14 * strata);
+        vec3 wallCol = mix(wallBase, warmHighlight, clamp(outerEdgeRim * 0.64 + innerEdgeRim * 0.48 + strata * 0.40 + fresnel * 0.26, 0.0, 1.0));
+        wallCol *= (0.56 + 0.56 * ndotl + uGlow * 0.46 + uPulse * 0.16);
+        float wallAlpha = uVolumeOpacity * (0.58 + 0.28 * grayBand + 0.26 * fresnel + 0.30 * outerEdgeRim + 0.22 * innerEdgeRim + 0.18 * strata);
 
         vec3 floorCol = mix(uColor * 0.58, warmHighlight, 0.24 + 0.36 * fresnel) * (0.52 + 0.48 * ndotl + uGlow * 0.42);
         float floorAlpha = uVolumeOpacity * (0.34 + 0.30 * fresnel);
 
-        float gyriShade = 0.48 + 0.52 * vGyri;
+        float gyriShade = 0.46 + 0.54 * vGyri;
         vec3 capCol = mix(uColor, warmHighlight, fresnel * 0.38) * ((0.50 + 0.50 * ndotl) * gyriShade + uGlow * 0.40 + uPulse * 0.14);
         float capAlpha = uVolumeOpacity * (0.14 + 0.28 * fresnel);
 
@@ -717,7 +722,7 @@ function createCorticalVolumeMaterial(colorHex: string, isFrontPass: boolean): T
 
         // Back-face interior pass is slightly softer so front cut walls clearly read in front
         float passWeight = mix(0.76, 1.0, uIsFrontPass);
-        gl_FragColor = vec4(finalCol, clamp(finalAlpha * passWeight, 0.0, 0.86));
+        gl_FragColor = vec4(finalCol, clamp(finalAlpha * passWeight, 0.0, 0.88));
       }
     `,
     transparent: true,
@@ -1096,7 +1101,7 @@ function computeCavity(geo: THREE.BufferGeometry, blur: number): Float32Array {
 export const CEREBELLUM_FOLIA_CENTER: [number, number, number] = [0, -0.05 - 1.02, -0.1 - 1.22];
 
 export function createCerebellumGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, 192, 160);
+  const geo = new THREE.SphereGeometry(1, 208, 172);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
   const v = new THREE.Vector3();
@@ -1107,18 +1112,20 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
     const ny = v.y;
     const nz = v.z;
 
-    // Two hemispheres joined by a narrow vermis, with the posterior cerebellar notch at the midline
-    const vermis = Math.exp(-(nx * nx) / 0.035);
+    // Two hemispheres joined by a distinct segmented midline Vermis + deep posterior cerebellar notch
+    const vermis = Math.exp(-(nx * nx) / 0.032);
+    const paravermisGroove = Math.exp(-((Math.abs(nx) - 0.21) ** 2) / 0.0045);
     const posterior = Math.max(0, -nz);
-    const pinch = 1.0 - vermis * (0.14 + 0.24 * posterior);
+    const pinch = 1.0 - vermis * (0.12 + 0.24 * posterior) - paravermisGroove * 0.045;
 
     let x = nx * 1.12;
     let y = ny * 0.58 * pinch;
-    let z = nz * 0.7 * pinch;
+    let z = nz * 0.71 * pinch;
 
-    // Hemispheres bulge inferolaterally (tonsils / biventral lobules)
-    const hemi = Math.exp(-((Math.abs(nx) - 0.55) ** 2) / 0.12);
-    y -= hemi * Math.max(0, -ny) * 0.07;
+    // Hemispheres bulge inferolaterally (biventral lobules & cerebellar tonsils)
+    const hemi = Math.exp(-((Math.abs(nx) - 0.54) ** 2) / 0.11);
+    const tonsil = Math.exp(-((Math.abs(nx) - 0.28) ** 2) / 0.035 - ((ny + 0.65) ** 2) / 0.14);
+    y -= hemi * Math.max(0, -ny) * 0.075 + tonsil * 0.055;
 
     // Flatter, sloping superior (tentorial) surface
     if (ny > 0) {
@@ -1126,27 +1133,32 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
       z += ny * 0.06;
     }
 
-    // Anterior indentation where the cerebellum wraps around the pons
+    // Anterior indentation where the cerebellum wraps around the pons & fourth ventricle
     if (nz > 0.2) {
       const notch = Math.exp(-(nx * nx) / 0.16) * (nz - 0.2);
-      z -= notch * 0.35;
+      z -= notch * 0.36;
     }
 
-    // Lobules: bands of constant polar angle from a vertical axis (same field as the fine folia
-    // drawn per-pixel in the shader) — transverse, parallel bands on the visible surfaces.
+    // Fine transverse cerebellar folia & lobule fissures
     const warp = 0.25 * noise3D(x * 2.5, y * 2.5, z * 2.5);
     const dxl = x * 0.7;
     const dyl = y + 0.05;
     const dzl = z + 0.1;
     const polar = Math.acos(Math.max(-1, Math.min(1, dyl / (Math.hypot(dxl, dyl, dzl) || 1))));
-    const lob = 0.5 + 0.5 * Math.sin(polar * 22 + warp);
+    const lob = 0.5 + 0.5 * Math.sin(polar * 26 + warp);
     const fissure = Math.pow(1 - lob, 6);
-    // Deep horizontal fissure running around the lateral circumference
+    // Primary Fissure (V-shaped groove on superior surface separating Anterior & Posterior lobes)
+    const primaryTarget = 0.14 - Math.abs(nx) * 0.18;
+    const primaryFissure =
+      Math.exp(-(((nz - primaryTarget) / 0.055) ** 2)) * sat((ny - 0.22) / 0.35);
+    // Deep Horizontal Fissure running around the lateral circumference
     const horiz =
-      Math.exp(-(((y + 0.02) / 0.035) ** 2)) *
-      sat((Math.abs(nx) - 0.25) / 0.35) *
+      Math.exp(-(((y + 0.02) / 0.034) ** 2)) *
+      sat((Math.abs(nx) - 0.24) / 0.35) *
       sat((0.25 - nz) / 0.4);
-    const disp = (lob - 0.5) * 0.014 - fissure * 0.018 - horiz * 0.05;
+    // Vermis transverse segmentation (culmen, declive, folium, tuber)
+    const vermisSeg = vermis * (0.5 + 0.5 * Math.sin(polar * 34)) * 0.012;
+    const disp = (lob - 0.5) * 0.015 - fissure * 0.020 - horiz * 0.052 - primaryFissure * 0.038 + vermisSeg;
 
     const dir = new THREE.Vector3(x, y, z).normalize();
     x += dir.x * disp;
@@ -1156,7 +1168,12 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
     // Position nestled beneath the occipital lobes
     pos.setXYZ(i, x, y - 1.02, z - 1.22);
 
-    const shade = 0.42 + 0.28 * lob * (1 - fissure * 0.4) - horiz * 0.2;
+    const shade =
+      0.42 +
+      0.28 * lob * (1 - fissure * 0.45) -
+      horiz * 0.22 -
+      primaryFissure * 0.16 -
+      paravermisGroove * 0.08;
     colors[i * 3] = shade * 0.88;
     colors[i * 3 + 1] = shade * 0.92;
     colors[i * 3 + 2] = shade * 1.0;
@@ -1168,10 +1185,13 @@ export function createCerebellumGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Generates an organic Brainstem (Midbrain -> anterior bulging Pons -> tapering Medulla).
+ * Generates an anatomically detailed Brainstem:
+ * Midbrain (paired Cerebral Peduncles + Interpeduncular Fossa + dorsal 4-bump Corpora Quadrigemina)
+ * → bulging Pons (Basilar Sulcus + transverse pontine fiber ridges + sharp Pontomedullary groove)
+ * → tapering Medulla (anterior median fissure, paired Pyramids, and lateral Olives).
  */
 export function createBrainstemGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.32, 0.19, 1.72, 72, 72, false);
+  const geo = new THREE.CylinderGeometry(0.32, 0.19, 1.72, 84, 84, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
   const v = new THREE.Vector3();
@@ -1184,43 +1204,81 @@ export function createBrainstemGeometry(): THREE.BufferGeometry {
     let y = v.y;
     let z = v.z;
 
-    // Midbrain widens into cerebral peduncles at the top
-    const topFlare = Math.pow(Math.max(0, t - 0.65) / 0.35, 1.5);
-    x *= 1.0 + topFlare * 0.52;
+    const theta = Math.atan2(x, z); // 0 = anterior midline, ±π = posterior midline
+    const at = Math.abs(theta);
+    const r0 = Math.hypot(x, z) || 1;
+
+    // 1. Midbrain: paired anterior Cerebral Peduncles (Crus Cerebri) + Interpeduncular Fossa
+    //    and dorsal 4-bump Tectum (Superior & Inferior Colliculi — Corpora Quadrigemina)
+    const topFlare = Math.pow(Math.max(0, t - 0.66) / 0.34, 1.45);
+    x *= 1.0 + topFlare * 0.54;
     z *= 1.0 + topFlare * 0.25;
 
-    // Characteristic anterior bulge of the Pons around t ≈ 0.58
-    const ponsEnv = Math.exp(-Math.pow((t - 0.56) / 0.18, 2));
-    if (z > -0.05) {
-      z += ponsEnv * 0.22 * Math.max(0, (z + 0.05) / 0.35);
+    const midMask = sat((t - 0.72) / 0.14);
+    let colliculiShade = 0;
+    let peduncleGroove = 0;
+    if (midMask > 0) {
+      const peduncleBulge = Math.exp(-(((at - 0.52) / 0.26) ** 2)) * 0.055 * midMask;
+      const interpedFossa = Math.exp(-((theta / 0.16) ** 2)) * 0.058 * midMask;
+      // Dorsal Corpora Quadrigemina (2 Superior Colliculi at t≈0.89, 2 Inferior Colliculi at t≈0.79)
+      const backAngle = Math.PI - at;
+      const supCol = Math.exp(-(((backAngle - 0.34) / 0.22) ** 2) - (((t - 0.90) / 0.055) ** 2)) * 0.068;
+      const infCol = Math.exp(-(((backAngle - 0.30) / 0.20) ** 2) - (((t - 0.80) / 0.048) ** 2)) * 0.054;
+      const midDelta = (peduncleBulge - interpedFossa + supCol + infCol) / r0;
+      x *= 1 + midDelta;
+      z *= 1 + midDelta;
+      colliculiShade = (supCol + infCol) * 3.5;
+      peduncleGroove = interpedFossa * 3.0;
     }
-    x *= 1.0 + ponsEnv * 0.38;
 
-    // Medulla surface anatomy: anterior median fissure, the paired pyramids beside it,
-    // and the olives bulging further laterally (angle measured from the anterior midline)
-    const med = sat((0.44 - t) / 0.12);
+    // 2. Pons: characteristic anterior belly + shallow Basilar Sulcus down midline + transverse fiber ridges
+    const ponsEnv = Math.exp(-Math.pow((t - 0.56) / 0.17, 2));
+    const basilarSulcus = Math.exp(-((theta / 0.11) ** 2)) * ponsEnv * 0.032;
+    const pontineFibers = ponsEnv * sat((1.4 - at) / 0.9) * Math.sin(t * 105.0) * 0.008;
+    // Sharp Pontomedullary Junction Groove (t ≈ 0.40) & Superior Pontine Sulcus (t ≈ 0.73)
+    const pmGroove = Math.exp(-(((t - 0.40) / 0.028) ** 2)) * 0.042;
+    const spGroove = Math.exp(-(((t - 0.73) / 0.026) ** 2)) * 0.036;
+
+    if (z > -0.05) {
+      z += ponsEnv * 0.23 * Math.max(0, (z + 0.05) / 0.35) - basilarSulcus;
+    }
+    x *= 1.0 + ponsEnv * 0.40;
+    const grooveScale = 1 + (pontineFibers - pmGroove - spGroove) / Math.max(r0, 0.18);
+    x *= grooveScale;
+    z *= grooveScale;
+
+    // 3. Medulla surface anatomy: anterior median fissure, paired Pyramids, lateral Olives, dorsal gracile/cuneate ridges
+    const med = sat((0.40 - t) / 0.08);
+    let medGroove = 0;
     if (med > 0) {
-      const theta = Math.atan2(x, z);
-      const at = Math.abs(theta);
-      const r0 = Math.hypot(x, z) || 1;
-      const pyramid = Math.exp(-(((at - 0.24) / 0.12) ** 2)) * 0.03;
-      const fissure = Math.exp(-((theta / 0.06) ** 2)) * 0.022;
-      const olive = Math.exp(-(((at - 0.78) / 0.17) ** 2) - ((t - 0.27) / 0.08) ** 2) * 0.05;
-      const k = 1 + ((pyramid - fissure) * med + olive) / r0;
+      const pyramid = Math.exp(-(((at - 0.24) / 0.11) ** 2)) * 0.036;
+      const fissure = Math.exp(-((theta / 0.06) ** 2)) * 0.026;
+      const olive = Math.exp(-(((at - 0.78) / 0.16) ** 2) - ((t - 0.26) / 0.078) ** 2) * 0.058;
+      const preOlivary = Math.exp(-(((at - 0.48) / 0.07) ** 2) - ((t - 0.26) / 0.10) ** 2) * 0.018;
+      const k = 1 + ((pyramid - fissure - preOlivary) * med + olive) / r0;
       x *= k;
       z *= k;
+      medGroove = (fissure + preOlivary) * 3.5;
     }
 
     // Subtle organic curve backward as brainstem descends into spinal cord
     const curveZ = -0.34 - (1 - t) * 0.22 + ponsEnv * 0.08;
-    const fineNoise = noise3D(x * 5, y * 4, z * 5) * 0.015;
+    const fineNoise = noise3D(x * 5, y * 4, z * 5) * 0.012;
 
     pos.setXYZ(i, x + fineNoise, y - 1.24, z + curveZ + fineNoise);
 
-    const shade = 0.45 + 0.35 * ponsEnv + 0.15 * t;
-    colors[i * 3] = shade * 0.85;
-    colors[i * 3 + 1] = shade * 0.90;
-    colors[i * 3 + 2] = shade * 0.98;
+    const shade =
+      0.46 +
+      0.32 * ponsEnv +
+      0.14 * t +
+      colliculiShade -
+      peduncleGroove -
+      (pmGroove + spGroove) * 3.4 -
+      basilarSulcus * 3.2 -
+      medGroove;
+    colors[i * 3] = sat(shade * 0.86);
+    colors[i * 3 + 1] = sat(shade * 0.91);
+    colors[i * 3 + 2] = sat(shade * 0.99);
   }
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -1229,27 +1287,77 @@ export function createBrainstemGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Generates the C-shaped Corpus Callosum white-matter bridge spanning the midline.
+ * Generates an anatomically sculpted Corpus Callosum with authentic Rostrum, thick Genu,
+ * arched Body (Truncus), slender Isthmus, bulbous Splenium, and transverse commissural fiber ridges.
  */
 export function createCorpusCallosumGeometry(): THREE.BufferGeometry {
   const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, -0.02, 0.72),  // Rostrum
-    new THREE.Vector3(0, 0.22, 0.86),   // Genu (anterior bend)
-    new THREE.Vector3(0, 0.42, 0.34),   // Anterior Body
-    new THREE.Vector3(0, 0.40, -0.26),  // Posterior Body
-    new THREE.Vector3(0, 0.18, -0.78),  // Splenium (posterior bulb)
+    new THREE.Vector3(0, -0.04, 0.66),  // Rostrum (thin inferior beak)
+    new THREE.Vector3(0, 0.18, 0.88),   // Genu (thick anterior knee)
+    new THREE.Vector3(0, 0.43, 0.36),   // Anterior Body
+    new THREE.Vector3(0, 0.41, -0.24),  // Posterior Body / Isthmus
+    new THREE.Vector3(0, 0.20, -0.78),  // Splenium (bulbous posterior tail)
   ]);
 
-  const tube = new THREE.TubeGeometry(curve, 48, 0.12, 16, false);
-  // Stretch transversely along X so it spans across both hemispheres like a bridge
-  tube.scale(3.4, 1.0, 1.0);
+  const segs = 64;
+  const radSegs = 22;
+  const tube = new THREE.TubeGeometry(curve, segs, 0.115, radSegs, false);
+  const pos = tube.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const ctr = new THREE.Vector3();
+
+  for (let i = 0; i < pos.count; i++) {
+    const segIdx = Math.floor(i / (radSegs + 1));
+    const u = Math.min(1, segIdx / segs);
+    curve.getPointAt(u, ctr);
+
+    // Variable anatomical thickness: thin rostrum → thick genu → arched body → narrow isthmus → bulbous splenium
+    const rostrumTaper = u < 0.14 ? 0.42 + (u / 0.14) * 0.68 : 1.0;
+    const genuBulge = Math.exp(-(((u - 0.22) / 0.11) ** 2)) * 0.34;
+    const isthmusDip = Math.exp(-(((u - 0.72) / 0.10) ** 2)) * 0.22;
+    const spleniumBulb = Math.exp(-(((u - 0.92) / 0.10) ** 2)) * 0.48;
+    const thickScale = Math.max(0.38, rostrumTaper + genuBulge - isthmusDip + spleniumBulb);
+
+    // Transverse callosal fiber striations (commissural radiation bands)
+    const fiberRipple = 1.0 + 0.045 * Math.sin(u * 96.0);
+    const dx = (pos.getX(i) - ctr.x) * 3.35 * (0.86 + 0.24 * (genuBulge + spleniumBulb));
+    const dy = (pos.getY(i) - ctr.y) * thickScale * fiberRipple;
+    const dz = (pos.getZ(i) - ctr.z) * thickScale * fiberRipple;
+
+    // Gentle upward lateral wing flare (forceps minor / major sweep)
+    const latWing = (dx * dx) * 0.12;
+    pos.setXYZ(i, ctr.x + dx, ctr.y + dy + latWing, ctr.z + dz);
+
+    const shade = 0.72 + 0.18 * (0.5 + 0.5 * Math.sin(u * 96.0)) + 0.10 * spleniumBulb;
+    colors[i * 3] = sat(shade);
+    colors[i * 3 + 1] = sat(shade * 1.01);
+    colors[i * 3 + 2] = sat(shade * 1.04);
+  }
+
+  tube.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   tube.computeVertexNormals();
   return tube;
 }
 
+/** Helper: attach baked grayscale vertex-color anatomical relief to a BufferGeometry. */
+function setReliefColors(geo: THREE.BufferGeometry, shades: Float32Array): void {
+  const colors = new Float32Array(shades.length * 3);
+  for (let i = 0; i < shades.length; i++) {
+    const s = sat(shades[i]);
+    colors[i * 3] = s;
+    colors[i * 3 + 1] = s;
+    colors[i * 3 + 2] = s;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
+
 /**
- * Creates all anatomically positioned deep subcortical & limbic structures
- * (Thalamus, Hippocampus + Fornix, Amygdala, Nucleus Accumbens, Hypothalamus, ACC, Insula).
+ * Creates all anatomically sculpted deep subcortical & limbic structures with fine morphological detail:
+ * Thalamus (+LGN/MGN/pulvinar/medullary lamina), Hippocampus (+pes hippocampi digitations, dentate gyrus,
+ * fornix, hippocampal commissure, mammillary bodies), Amygdala (+BLA/CeA lobules, stria terminalis, BNST),
+ * Nucleus Accumbens (+ventral striatum core/shell, striatal bridges, caudate arch), Hypothalamus (+tuber cinereum,
+ * infundibular stalk, bi-lobed pituitary), ACC (+folded cingulate gyrus ribbon), and Insula (+central sulcus,
+ * 3 short & 2 long radiating insular gyri).
  */
 export function createSubcorticalStructures(): {
   root: THREE.Group;
@@ -1267,26 +1375,28 @@ export function createSubcorticalStructures(): {
     regionMeshes.set(id, arr);
   };
 
-  const makeOrgMat = (hex: string, opacity = 0.36) =>
+  const makeOrgMat = (hex: string, opacity = 0.36, vertexColors = false) =>
     new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(hex),
       emissive: new THREE.Color(hex),
       emissiveIntensity: 0.18,
-      roughness: 0.25,
-      metalness: 0.06,
+      vertexColors,
+      roughness: 0.26,
+      metalness: 0.05,
       transparent: true,
       opacity,
       depthWrite: false,
-      clearcoat: 0.6,
-      clearcoatRoughness: 0.2,
+      clearcoat: 0.62,
+      clearcoatRoughness: 0.22,
     });
 
-  // 1. Corpus Callosum (delicate pearlescent white-matter arch)
+  // 1. Corpus Callosum (sculpted pearlescent white-matter commissural arch)
   const ccMat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#cbd5e1'),
     emissive: new THREE.Color('#475569'),
-    emissiveIntensity: 0.14,
-    roughness: 0.38,
+    emissiveIntensity: 0.15,
+    vertexColors: true,
+    roughness: 0.36,
     metalness: 0.05,
     transparent: true,
     opacity: 0.28,
@@ -1297,188 +1407,417 @@ export function createSubcorticalStructures(): {
   corpusCallosum.name = 'CorpusCallosum';
   root.add(corpusCallosum);
 
-  // 2. Thalamus (paired sculpted egg-shaped lobes with pulvinar fullness + interthalamic adhesion)
+  // 2. Thalamus (paired ovoid diencephalic nuclei: Anterior Tubercle, Pulvinar, Internal Medullary Lamina Y-groove,
+  //    Stria Medullaris ridge, paired Lateral & Medial Geniculate Bodies (LGN/MGN), and Interthalamic Adhesion)
   const thalamus = new THREE.Group();
   for (const side of [-1, 1] as const) {
-    const tGeo = new THREE.SphereGeometry(1, 32, 24);
+    const tGeo = new THREE.SphereGeometry(1, 48, 36);
     const tPos = tGeo.attributes.position as THREE.BufferAttribute;
+    const shades = new Float32Array(tPos.count);
     const tv = new THREE.Vector3();
     for (let i = 0; i < tPos.count; i++) {
       tv.fromBufferAttribute(tPos, i);
-      const postFull = 1.0 - tv.z * 0.22;
-      let x = tv.x * 0.175 * postFull;
-      const y = tv.y * 0.165 * postFull;
-      const z = tv.z * 0.29;
-      if (tv.x * side < 0) x *= 0.72;
+      const lat = tv.x * side; // +1 lateral, -1 medial (facing 3rd ventricle)
+      const postFull = 1.0 - tv.z * 0.24; // broad posterior pulvinar overhang
+      const antTubercle = Math.exp(-(((tv.z - 0.72) / 0.28) ** 2) - ((lat + 0.15) ** 2) / 0.28) * 0.032;
+      const pulvinar = Math.exp(-(((tv.z + 0.70) / 0.34) ** 2) - ((tv.y + 0.05) ** 2) / 0.42) * 0.042;
+      // Internal medullary lamina (Y-shaped dorsal groove dividing anterior, medial & lateral nuclear groups)
+      const laminaTrunk = Math.exp(-(((lat - 0.08) / 0.11) ** 2)) * sat((tv.y - 0.15) / 0.5) * sat((0.35 - tv.z) / 0.4);
+      const laminaBranchA = Math.exp(-(((tv.z - (0.35 + lat * 0.55)) / 0.11) ** 2)) * sat((tv.y - 0.15) / 0.5) * sat((tv.z - 0.2) / 0.2);
+      const lamina = Math.min(1, laminaTrunk + laminaBranchA) * 0.018;
+      // Stria medullaris ridge along dorsomedial margin
+      const striaRidge = Math.exp(-(((lat + 0.55) / 0.16) ** 2) - (((tv.y - 0.52) / 0.22) ** 2)) * 0.018;
+      const microRelief = noise3D(tv.x * 4.2, tv.y * 4.2, tv.z * 4.2) * 0.008;
+
+      let x = tv.x * 0.182 * postFull;
+      let y = tv.y * 0.168 * postFull;
+      let z = tv.z * 0.30;
+      if (lat < 0) x *= 0.72; // flat medial third-ventricle wall
+
+      const rShift = antTubercle + pulvinar - lamina + striaRidge + microRelief;
+      x += tv.x * rShift;
+      y += tv.y * rShift;
+      z += tv.z * rShift;
       tPos.setXYZ(i, x, y, z);
+
+      shades[i] = 0.78 + pulvinar * 3.0 + antTubercle * 2.5 + striaRidge * 3.0 - lamina * 14.0;
     }
+    setReliefColors(tGeo, shades);
     tGeo.computeVertexNormals();
-    const m = new THREE.Mesh(tGeo, makeOrgMat('#7dd3fc', 0.40));
+    const m = new THREE.Mesh(tGeo, makeOrgMat('#7dd3fc', 0.40, true));
     m.position.set(side * 0.25, 0.02, -0.15);
     m.rotation.y = side * -0.14;
     register('thalamus', m);
     thalamus.add(m);
+
+    // Lateral Geniculate Nucleus (LGN — visual relay nodule tucked beneath posterior-lateral pulvinar)
+    const lgnGeo = new THREE.SphereGeometry(0.052, 20, 16);
+    lgnGeo.scale(1.18, 0.82, 1.25);
+    const lgnMesh = new THREE.Mesh(lgnGeo, makeOrgMat('#7dd3fc', 0.46));
+    lgnMesh.position.set(side * 0.35, -0.11, -0.36);
+    register('thalamus', lgnMesh);
+    thalamus.add(lgnMesh);
+
+    // Medial Geniculate Nucleus (MGN — auditory relay nodule medial to LGN)
+    const mgnGeo = new THREE.SphereGeometry(0.042, 18, 14);
+    mgnGeo.scale(1.05, 0.85, 1.15);
+    const mgnMesh = new THREE.Mesh(mgnGeo, makeOrgMat('#7dd3fc', 0.44));
+    mgnMesh.position.set(side * 0.24, -0.12, -0.39);
+    register('thalamus', mgnMesh);
+    thalamus.add(mgnMesh);
   }
-  const adhesionGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.28, 16);
+  // Interthalamic Adhesion (Massa Intermedia) with smooth flared collars
+  const adhesionGeo = new THREE.CylinderGeometry(0.052, 0.052, 0.28, 20, 12);
+  const adPos = adhesionGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < adPos.count; i++) {
+    const ay = adPos.getY(i);
+    const flare = 1.0 + Math.pow(Math.abs(ay) / 0.14, 2) * 0.38;
+    adPos.setXYZ(i, adPos.getX(i) * flare, ay, adPos.getZ(i) * flare);
+  }
   adhesionGeo.rotateZ(Math.PI / 2);
-  const adhesion = new THREE.Mesh(adhesionGeo, makeOrgMat('#7dd3fc', 0.36));
+  adhesionGeo.computeVertexNormals();
+  const adhesion = new THREE.Mesh(adhesionGeo, makeOrgMat('#7dd3fc', 0.38));
   adhesion.position.set(0, 0.02, -0.10);
   register('thalamus', adhesion);
   thalamus.add(adhesion);
   root.add(thalamus);
 
-  // 3. Hippocampus + Fornix (seahorse-curved body with pes hippocampi digitations + arching fornix)
+  // 3. Hippocampus + Dentate Gyrus + Fornix + Hippocampal Commissure + Mammillary Bodies
   const hippocampus = new THREE.Group();
   for (const side of [-1, 1] as const) {
     const hipCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.56, -0.49, 0.07),
-      new THREE.Vector3(side * 0.60, -0.44, -0.34),
-      new THREE.Vector3(side * 0.47, -0.15, -0.66),
-      new THREE.Vector3(side * 0.24, 0.23, -0.46),
-      new THREE.Vector3(side * 0.11, 0.29, 0.04),
-      new THREE.Vector3(side * 0.11, -0.16, 0.26),
+      new THREE.Vector3(side * 0.56, -0.50, 0.09),  // Pes hippocampi (anterior paw head)
+      new THREE.Vector3(side * 0.60, -0.44, -0.34), // Hippocampal body (CA1-CA3)
+      new THREE.Vector3(side * 0.47, -0.15, -0.66), // Tail -> Crus of fornix
+      new THREE.Vector3(side * 0.24, 0.23, -0.46),  // Body of fornix
+      new THREE.Vector3(side * 0.11, 0.29, 0.04),   // Anterior arch
+      new THREE.Vector3(side * 0.10, -0.18, 0.24),  // Column of fornix
+      new THREE.Vector3(side * 0.08, -0.42, 0.05),  // Descends into Mammillary Body!
     ]);
-    const hipGeo = new THREE.TubeGeometry(hipCurve, 56, 0.072, 16, false);
+    const hSegs = 76;
+    const hRad = 24;
+    const hipGeo = new THREE.TubeGeometry(hipCurve, hSegs, 0.072, hRad, false);
     const p = hipGeo.attributes.position as THREE.BufferAttribute;
+    const shades = new Float32Array(p.count);
     const center = new THREE.Vector3();
     for (let i = 0; i < p.count; i++) {
-      const segIdx = Math.floor(i / 17);
-      const u = segIdx / 56;
+      const segIdx = Math.floor(i / (hRad + 1));
+      const ringIdx = i % (hRad + 1);
+      const u = segIdx / hSegs;
+      const phi = (ringIdx / hRad) * Math.PI * 2;
       hipCurve.getPointAt(Math.min(1, u), center);
-      const pesLobule = u < 0.22 ? 1.0 + 0.18 * Math.sin(u * 42.0) : 1.0;
-      const scale = (u < 0.44 ? 1.32 : 0.52 + 0.48 * (1 - (u - 0.44) / 0.56)) * pesLobule;
+
+      // Pes Hippocampi: 4-5 distinct paw-like anterior digitations at u < 0.20
+      const pesEnv = Math.exp(-(((u - 0.09) / 0.09) ** 2));
+      const pesDigitations = pesEnv * (0.28 + 0.24 * Math.cos(phi * 4.0 + u * 28.0));
+      // CA1-CA3 dorsal rounded ridge + medial serrated Dentate Gyrus (margo denticulatus) along body (u = 0.12..0.48)
+      const bodyEnv = sat((u - 0.06) / 0.08) * sat((0.50 - u) / 0.10);
+      const dentateBead = bodyEnv * Math.exp(-(((Math.sin(phi) - 0.5) / 0.45) ** 2)) * 0.16 * Math.sin(u * 135.0);
+      const hipSulcus = bodyEnv * Math.exp(-(((Math.cos(phi) + 0.4) / 0.28) ** 2)) * 0.14;
+      // Fimbria / Fornix smooth taper (u > 0.46)
+      const baseRadius = u < 0.42 ? 1.28 : 0.46 + 0.54 * Math.max(0, 1 - (u - 0.42) / 0.58);
+      const scale = Math.max(0.32, baseRadius * (1.0 + pesDigitations + dentateBead - hipSulcus));
+
       p.setXYZ(
         i,
         center.x + (p.getX(i) - center.x) * scale,
         center.y + (p.getY(i) - center.y) * scale,
         center.z + (p.getZ(i) - center.z) * scale
       );
+      shades[i] = 0.78 + pesDigitations * 0.65 + dentateBead * 1.1 - hipSulcus * 1.8;
     }
+    setReliefColors(hipGeo, shades);
     hipGeo.computeVertexNormals();
-    const m = new THREE.Mesh(hipGeo, makeOrgMat('#34d399', 0.44));
+    const m = new THREE.Mesh(hipGeo, makeOrgMat('#34d399', 0.46, true));
     register('hippocampus', m);
     hippocampus.add(m);
+
+    // Paired Mammillary Body (spherical terminal relay nucleus of Papez memory circuit)
+    const mamGeo = new THREE.SphereGeometry(0.056, 20, 16);
+    const mamMesh = new THREE.Mesh(mamGeo, makeOrgMat('#34d399', 0.52));
+    mamMesh.position.set(side * 0.078, -0.43, 0.04);
+    register('hippocampus', mamMesh);
+    hippocampus.add(mamMesh);
   }
+  // Hippocampal Commissure (Psalterium — triangular commissural bridge joining left & right crura of fornix)
+  const commGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.36, 16);
+  commGeo.rotateZ(Math.PI / 2);
+  commGeo.scale(1.0, 0.45, 2.2);
+  const commMesh = new THREE.Mesh(commGeo, makeOrgMat('#34d399', 0.36));
+  commMesh.position.set(0, 0.24, -0.34);
+  register('hippocampus', commMesh);
+  hippocampus.add(commMesh);
   root.add(hippocampus);
 
-  // 4. Amygdala (almond-sculpted nuclei + Stria Terminalis loop arching over thalamus)
+  // 4. Amygdala (multi-nuclear almond complex: Basolateral Complex BLA + Centromedial CeA + Cortical nucleus
+  //    + sweeping Stria Terminalis + Bed Nucleus of Stria Terminalis BNST)
   const amygdala = new THREE.Group();
-  const amygGeo = new THREE.SphereGeometry(0.135, 28, 22);
-  const aPos = amygGeo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < aPos.count; i++) {
-    const ax = aPos.getX(i);
-    const ay = aPos.getY(i);
-    const az = aPos.getZ(i);
-    const taper = 1.0 - Math.max(0, az / 0.135) * 0.28;
-    aPos.setXYZ(i, ax * 0.88 * taper, ay * 0.84 * taper, az * 1.24);
-  }
-  amygGeo.computeVertexNormals();
   for (const side of [-1, 1] as const) {
-    const m = new THREE.Mesh(amygGeo, makeOrgMat('#f97316', 0.46));
+    const amygGeo = new THREE.SphereGeometry(0.14, 40, 32);
+    const aPos = amygGeo.attributes.position as THREE.BufferAttribute;
+    const shades = new Float32Array(aPos.count);
+    for (let i = 0; i < aPos.count; i++) {
+      const ax = aPos.getX(i) / 0.14;
+      const ay = aPos.getY(i) / 0.14;
+      const az = aPos.getZ(i) / 0.14;
+      const lat = ax * side;
+      // Almond anterior taper + 3 distinct sub-nuclear lobules (BLA ventrolateral, CeA dorsomedial, Cortical medial)
+      const taper = 1.0 - Math.max(0, az) * 0.26;
+      const blaLobe = Math.exp(-(((lat - 0.55) / 0.52) ** 2) - (((ay + 0.28) / 0.52) ** 2)) * 0.16;
+      const ceaLobe = Math.exp(-(((lat + 0.38) / 0.46) ** 2) - (((ay - 0.52) / 0.46) ** 2)) * 0.14;
+      const cleft = Math.exp(-(((lat + ay * 0.7) / 0.22) ** 2)) * 0.085;
+      const k = 1.0 + blaLobe + ceaLobe - cleft;
+      aPos.setXYZ(i, ax * 0.14 * 0.90 * taper * k, ay * 0.14 * 0.86 * taper * k, az * 0.14 * 1.24 * k);
+      shades[i] = 0.80 + (blaLobe + ceaLobe) * 1.2 - cleft * 2.8;
+    }
+    setReliefColors(amygGeo, shades);
+    amygGeo.computeVertexNormals();
+    const m = new THREE.Mesh(amygGeo, makeOrgMat('#f97316', 0.48, true));
     m.position.set(side * 0.54, -0.48, 0.22);
     register('amygdala', m);
     amygdala.add(m);
 
+    // Stria Terminalis (C-shaped efferent arch sweeping over thalamus to BNST)
     const striaCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.54, -0.46, 0.18),
-      new THREE.Vector3(side * 0.52, -0.18, -0.48),
+      new THREE.Vector3(side * 0.54, -0.45, 0.18),
+      new THREE.Vector3(side * 0.53, -0.18, -0.48),
       new THREE.Vector3(side * 0.30, 0.18, -0.24),
-      new THREE.Vector3(side * 0.12, -0.10, 0.20),
+      new THREE.Vector3(side * 0.13, -0.08, 0.22),
     ]);
-    const striaGeo = new THREE.TubeGeometry(striaCurve, 32, 0.022, 8, false);
-    const striaMesh = new THREE.Mesh(striaGeo, makeOrgMat('#f97316', 0.32));
+    const striaGeo = new THREE.TubeGeometry(striaCurve, 40, 0.022, 10, false);
+    const striaMesh = new THREE.Mesh(striaGeo, makeOrgMat('#f97316', 0.34));
     register('amygdala', striaMesh);
     amygdala.add(striaMesh);
+
+    // Bed Nucleus of the Stria Terminalis (BNST — anterior extended amygdala terminal knob)
+    const bnstGeo = new THREE.SphereGeometry(0.044, 16, 14);
+    bnstGeo.scale(0.95, 1.15, 1.2);
+    const bnstMesh = new THREE.Mesh(bnstGeo, makeOrgMat('#f97316', 0.42));
+    bnstMesh.position.set(side * 0.13, -0.09, 0.24);
+    register('amygdala', bnstMesh);
+    amygdala.add(bnstMesh);
   }
   root.add(amygdala);
 
-  // 5. Nucleus Accumbens (paired curved ventral striatal reward shells)
+  // 5. Nucleus Accumbens (Ventral Striatum Core & Shell + ribbed Striatal Cell Bridges + Caudate Nucleus arch)
   const nac = new THREE.Group();
   for (const side of [-1, 1] as const) {
+    // Ventral Striatum / Nucleus Accumbens sculpted shell + core head
     const nacCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.14, -0.26, 0.52),
-      new THREE.Vector3(side * 0.26, -0.20, 0.72),
-      new THREE.Vector3(side * 0.34, -0.06, 0.78),
+      new THREE.Vector3(side * 0.13, -0.26, 0.52),
+      new THREE.Vector3(side * 0.26, -0.18, 0.74),
+      new THREE.Vector3(side * 0.36, -0.02, 0.78),
     ]);
-    const nacGeo = new THREE.TubeGeometry(nacCurve, 24, 0.095, 14, false);
-    const m = new THREE.Mesh(nacGeo, makeOrgMat('#facc15', 0.44));
+    const nSegs = 32;
+    const nRad = 18;
+    const nacGeo = new THREE.TubeGeometry(nacCurve, nSegs, 0.096, nRad, false);
+    const nPos = nacGeo.attributes.position as THREE.BufferAttribute;
+    const nShades = new Float32Array(nPos.count);
+    const ctr = new THREE.Vector3();
+    for (let i = 0; i < nPos.count; i++) {
+      const seg = Math.floor(i / (nRad + 1));
+      const u = seg / nSegs;
+      nacCurve.getPointAt(Math.min(1, u), ctr);
+      // Ribbed striatal bridges (pontes grisei caudatolenticulares) & ventral shell contour
+      const shellBulb = 0.85 + 0.32 * Math.sin(u * Math.PI);
+      const striaRibs = 1.0 + 0.065 * Math.sin(u * 38.0);
+      const s = shellBulb * striaRibs;
+      nPos.setXYZ(
+        i,
+        ctr.x + (nPos.getX(i) - ctr.x) * s,
+        ctr.y + (nPos.getY(i) - ctr.y) * s * 0.92,
+        ctr.z + (nPos.getZ(i) - ctr.z) * s * 1.12
+      );
+      nShades[i] = 0.82 + 0.14 * Math.sin(u * 38.0);
+    }
+    setReliefColors(nacGeo, nShades);
+    nacGeo.computeVertexNormals();
+    const m = new THREE.Mesh(nacGeo, makeOrgMat('#facc15', 0.48, true));
     register('nac', m);
     nac.add(m);
+
+    // Sweeping Caudate Nucleus (Head → Body → slender Tail arching over thalamus toward amygdala)
+    const caudCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.32, 0.04, 0.76),   // Caudate Head (fuses seamlessly with NAc)
+      new THREE.Vector3(side * 0.34, 0.34, 0.44),   // Anterior Body
+      new THREE.Vector3(side * 0.38, 0.34, -0.18),  // Posterior Body
+      new THREE.Vector3(side * 0.56, 0.02, -0.58),  // Tail curving down
+      new THREE.Vector3(side * 0.58, -0.36, -0.20), // Temporal tail
+      new THREE.Vector3(side * 0.56, -0.44, 0.14),  // Terminates near Amygdala
+    ]);
+    const cSegs = 56;
+    const cRad = 14;
+    const caudGeo = new THREE.TubeGeometry(caudCurve, cSegs, 0.088, cRad, false);
+    const cPos = caudGeo.attributes.position as THREE.BufferAttribute;
+    const cShades = new Float32Array(cPos.count);
+    for (let i = 0; i < cPos.count; i++) {
+      const seg = Math.floor(i / (cRad + 1));
+      const u = seg / cSegs;
+      caudCurve.getPointAt(Math.min(1, u), ctr);
+      // Broad pear-shaped caudate head tapering smoothly to a fine curved tail
+      const taper = u < 0.24 ? 1.25 - u * 1.6 : Math.max(0.22, 0.86 * Math.pow(1 - (u - 0.24) / 0.76, 1.35));
+      const rib = 1.0 + 0.035 * Math.sin(u * 55.0);
+      cPos.setXYZ(
+        i,
+        ctr.x + (cPos.getX(i) - ctr.x) * taper * rib,
+        ctr.y + (cPos.getY(i) - ctr.y) * taper * rib,
+        ctr.z + (cPos.getZ(i) - ctr.z) * taper * rib
+      );
+      cShades[i] = 0.76 + 0.16 * (1 - u) + 0.06 * Math.sin(u * 55.0);
+    }
+    setReliefColors(caudGeo, cShades);
+    caudGeo.computeVertexNormals();
+    const caudMesh = new THREE.Mesh(caudGeo, makeOrgMat('#facc15', 0.32, true));
+    register('nac', caudMesh);
+    nac.add(caudMesh);
   }
   root.add(nac);
 
-  // 6. Hypothalamus (diencephalic floor + infundibular pituitary stalk & pituitary gland)
+  // 6. Hypothalamus (sculpted diencephalic funnel + Tuber Cinereum + Infundibular Stalk
+  //    + Bi-lobed Pituitary Gland: Anterior Adenohypophysis & Posterior Neurohypophysis)
   const hypothalamus = new THREE.Group();
-  const hypoGeo = new THREE.SphereGeometry(0.14, 24, 20);
-  hypoGeo.scale(1.12, 0.78, 1.05);
-  const hypoMesh = new THREE.Mesh(hypoGeo, makeOrgMat('#f43f5e', 0.44));
-  hypoMesh.position.set(0, -0.42, 0.18);
+  const hypoGeo = new THREE.SphereGeometry(0.145, 36, 28);
+  const hPos = hypoGeo.attributes.position as THREE.BufferAttribute;
+  const hShades = new Float32Array(hPos.count);
+  for (let i = 0; i < hPos.count; i++) {
+    const hx = hPos.getX(i) / 0.145;
+    const hy = hPos.getY(i) / 0.145;
+    const hz = hPos.getZ(i) / 0.145;
+    // Funnel-shaped ventral taper (Tuber Cinereum) + paired lateral hypothalamic walls + midline 3rd-ventricle crease
+    const funnel = hy < 0 ? 1.0 + hy * 0.28 : 1.0 + hy * 0.14;
+    const midCrease = Math.exp(-((hx / 0.22) ** 2)) * sat((hy + 0.2) / 0.6) * 0.12;
+    const tuberBulge = Math.exp(-(((hy + 0.78) / 0.35) ** 2)) * 0.16;
+    hPos.setXYZ(
+      i,
+      hx * 0.145 * 1.16 * funnel * (1 - midCrease),
+      hy * 0.145 * 0.84 - tuberBulge * 0.035,
+      hz * 0.145 * 1.12 * funnel
+    );
+    hShades[i] = 0.82 - midCrease * 2.2 + tuberBulge * 0.6;
+  }
+  setReliefColors(hypoGeo, hShades);
+  hypoGeo.computeVertexNormals();
+  const hypoMesh = new THREE.Mesh(hypoGeo, makeOrgMat('#f43f5e', 0.46, true));
+  hypoMesh.position.set(0, -0.41, 0.18);
   register('hypothalamus', hypoMesh);
   hypothalamus.add(hypoMesh);
 
-  const stalkGeo = new THREE.CylinderGeometry(0.038, 0.022, 0.22, 14);
-  const stalkMesh = new THREE.Mesh(stalkGeo, makeOrgMat('#f43f5e', 0.40));
+  // Infundibular Pituitary Stalk (smooth flared funnel stalk)
+  const stalkGeo = new THREE.CylinderGeometry(0.044, 0.022, 0.22, 18, 8);
+  const stalkMesh = new THREE.Mesh(stalkGeo, makeOrgMat('#f43f5e', 0.42));
   stalkMesh.position.set(0, -0.56, 0.23);
   stalkMesh.rotation.x = 0.28;
   register('hypothalamus', stalkMesh);
   hypothalamus.add(stalkMesh);
 
-  const pitGeo = new THREE.SphereGeometry(0.068, 18, 14);
-  pitGeo.scale(1.18, 0.85, 0.95);
-  const pitMesh = new THREE.Mesh(pitGeo, makeOrgMat('#f43f5e', 0.44));
-  pitMesh.position.set(0, -0.67, 0.27);
-  register('hypothalamus', pitMesh);
-  hypothalamus.add(pitMesh);
+  // Bi-lobed Pituitary Gland: Anterior Adenohypophysis (larger anterior lobe) + Posterior Neurohypophysis
+  const pitAntGeo = new THREE.SphereGeometry(0.064, 24, 18);
+  pitAntGeo.scale(1.24, 0.84, 0.88);
+  const pitAntMesh = new THREE.Mesh(pitAntGeo, makeOrgMat('#f43f5e', 0.48));
+  pitAntMesh.position.set(0, -0.67, 0.295);
+  register('hypothalamus', pitAntMesh);
+  hypothalamus.add(pitAntMesh);
+
+  const pitPostGeo = new THREE.SphereGeometry(0.048, 20, 16);
+  pitPostGeo.scale(1.02, 0.82, 0.82);
+  const pitPostMesh = new THREE.Mesh(pitPostGeo, makeOrgMat('#fb7185', 0.44));
+  pitPostMesh.position.set(0, -0.665, 0.235);
+  register('hypothalamus', pitPostMesh);
+  hypothalamus.add(pitPostMesh);
   root.add(hypothalamus);
 
-  // 7. Anterior Cingulate Cortex (flattened medial cingulate gyrus ribbon hugging corpus callosum)
+  // 7. Anterior Cingulate Cortex (anatomically folded medial cingulate gyrus ribbon hugging corpus callosum
+  //    with pericallosal underside groove, cingulate sulcus rim, and transverse gyral undulations)
   const acc = new THREE.Group();
   for (const side of [-1, 1] as const) {
     const accCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.14, -0.06, 0.90),
-      new THREE.Vector3(side * 0.14, 0.32, 1.04),
-      new THREE.Vector3(side * 0.14, 0.62, 0.56),
-      new THREE.Vector3(side * 0.14, 0.64, -0.04),
+      new THREE.Vector3(side * 0.14, -0.07, 0.90),  // Subgenual ACC (BA 25)
+      new THREE.Vector3(side * 0.14, 0.32, 1.05),   // Pregenual ACC (BA 24/32)
+      new THREE.Vector3(side * 0.14, 0.62, 0.56),   // Anterior dorsal ACC
+      new THREE.Vector3(side * 0.14, 0.65, -0.06),  // Mid-cingulate continuation
     ]);
-    const accGeo = new THREE.TubeGeometry(accCurve, 40, 0.078, 14, false);
+    const aSegs = 64;
+    const aRad = 20;
+    const accGeo = new THREE.TubeGeometry(accCurve, aSegs, 0.082, aRad, false);
     const pos = accGeo.attributes.position as THREE.BufferAttribute;
+    const shades = new Float32Array(pos.count);
     const ctr = new THREE.Vector3();
     for (let i = 0; i < pos.count; i++) {
-      const seg = Math.floor(i / 15);
-      accCurve.getPointAt(Math.min(1, seg / 40), ctr);
+      const seg = Math.floor(i / (aRad + 1));
+      const ring = i % (aRad + 1);
+      const u = seg / aSegs;
+      const phi = (ring / aRad) * Math.PI * 2;
+      accCurve.getPointAt(Math.min(1, u), ctr);
+
+      // Transverse cortical gyral undulations along the cingulate gyrus + smooth end taper
+      const endTaper = smoothstep(0.0, 0.10, u) * smoothstep(1.0, 0.88, u);
+      const gyralWave = 0.095 * Math.sin(u * 42.0 + side * 0.7) * Math.cos(phi * 1.0);
+      const sulcalIndent = 0.08 * Math.pow(0.5 + 0.5 * Math.sin(u * 42.0 + Math.PI), 4);
+      const scaleX = 0.56 * (0.75 + 0.25 * endTaper) * (1.0 + gyralWave - sulcalIndent);
+      const scaleYZ = (1.24 + 0.14 * Math.sin(u * Math.PI)) * (1.0 + gyralWave * 0.7 - sulcalIndent * 0.8);
       pos.setXYZ(
         i,
-        ctr.x + (pos.getX(i) - ctr.x) * 0.55,
-        ctr.y + (pos.getY(i) - ctr.y) * 1.25,
-        ctr.z + (pos.getZ(i) - ctr.z) * 1.15
+        ctr.x + (pos.getX(i) - ctr.x) * scaleX,
+        ctr.y + (pos.getY(i) - ctr.y) * scaleYZ,
+        ctr.z + (pos.getZ(i) - ctr.z) * scaleYZ * 0.94
       );
+      shades[i] = 0.82 + gyralWave * 1.4 - sulcalIndent * 2.4;
     }
+    setReliefColors(accGeo, shades);
     accGeo.computeVertexNormals();
-    const m = new THREE.Mesh(accGeo, makeOrgMat('#fb7185', 0.34));
+    const m = new THREE.Mesh(accGeo, makeOrgMat('#fb7185', 0.36, true));
     register('acc', m);
     acc.add(m);
   }
   root.add(acc);
 
-  // 8. Insula (sculpted fan-shaped triangular cortical islands with radiating insular gyri)
+  // 8. Insula (sculpted triangular Pyramid of the Insula radiating from Limen Insulae:
+  //    deep oblique Central Sulcus of the Insula + 3 Short Insular Gyri + 2 Long Insular Gyri + Circular Sulcus rim)
   const insula = new THREE.Group();
   for (const side of [-1, 1] as const) {
-    const insGeo = new THREE.SphereGeometry(1, 36, 28);
+    const insGeo = new THREE.SphereGeometry(1, 56, 44);
     const iPos = insGeo.attributes.position as THREE.BufferAttribute;
+    const shades = new Float32Array(iPos.count);
     const iv = new THREE.Vector3();
     for (let i = 0; i < iPos.count; i++) {
       iv.fromBufferAttribute(iPos, i);
-      const fan = 1.0 + iv.y * 0.32;
-      let x = iv.x * 0.095;
-      const y = iv.y * 0.24;
-      const z = iv.z * 0.34 * fan;
-      const angle = Math.atan2(y + 0.22, z - 0.05);
-      const gyri = Math.sin(angle * 11.0) * 0.018 * (iv.x * side > 0 ? 1 : 0.3);
-      x += side * gyri;
+      const isLateralFace = iv.x * side > 0;
+      // Triangular fan shape: narrow apex at anteroinferior Limen Insulae (y < 0, z > 0), wide superior base
+      const fanWidth = 0.72 + (iv.y + 1.0) * 0.34;
+      let x = iv.x * 0.092;
+      const y = iv.y * 0.255;
+      const z = iv.z * 0.355 * fanWidth;
+
+      // Polar fan angle radiating from the Limen Insulae apex (y = -0.25, z = +0.16)
+      const dyA = y + 0.26;
+      const dzA = z - 0.16;
+      const radialDist = Math.hypot(dyA, dzA);
+      const angle = Math.atan2(dyA, -dzA); // sweeps from anterior-up (short gyri) to posterior-back (long gyri)
+
+      // Deep Central Sulcus of the Insula dividing anterior (3 short gyri) vs posterior (2 long gyri)
+      const centralInsSulcus = Math.exp(-(((angle - 0.88) / 0.11) ** 2)) * sat(radialDist / 0.14);
+      // 3 Short Insular Gyri (anterior, angle < 0.88) & 2 Long Insular Gyri (posterior, angle > 0.88)
+      const isShortZone = angle < 0.88;
+      const gyrusWave = isShortZone
+        ? Math.sin(((angle - 0.18) / 0.70) * Math.PI * 6.0)
+        : Math.sin(((angle - 0.88) / 0.68) * Math.PI * 4.0);
+      const ridgeProfile = sat(radialDist / 0.10) * sat((0.46 - radialDist) / 0.12);
+      // Circular Sulcus depression framing the outer perimeter of the island
+      const circularRim = Math.exp(-(((radialDist - 0.39) / 0.045) ** 2));
+
+      const faceMask = isLateralFace ? 1.0 : 0.25;
+      const foldDisp =
+        (gyrusWave * 0.024 * ridgeProfile - centralInsSulcus * 0.036 - circularRim * 0.014) * faceMask;
+      x += side * foldDisp;
       iPos.setXYZ(i, x, y, z);
+
+      shades[i] =
+        0.78 +
+        (gyrusWave * 0.18 * ridgeProfile - centralInsSulcus * 0.34 - circularRim * 0.14) * faceMask;
     }
+    setReliefColors(insGeo, shades);
     insGeo.computeVertexNormals();
-    const m = new THREE.Mesh(insGeo, makeOrgMat('#38bdf8', 0.30));
+    const m = new THREE.Mesh(insGeo, makeOrgMat('#38bdf8', 0.34, true));
     m.position.set(side * 0.94, -0.04, 0.24);
     m.rotation.z = side * 0.14;
     register('insula', m);
