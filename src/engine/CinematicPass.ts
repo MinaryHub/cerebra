@@ -12,9 +12,9 @@ export function createCinematicPass(): ShaderPass {
       tDiffuse: { value: null },
       uTime: { value: 0 },
       uResolution: { value: new THREE.Vector2(1, 1) },
-      uAberration: { value: 0.0022 },
+      uAberration: { value: 0.0014 },
       uVignette: { value: 0.22 },
-      uGrain: { value: 0.018 },
+      uGrain: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -34,24 +34,21 @@ export function createCinematicPass(): ShaderPass {
       void main() {
         vec2 c = vUv - 0.5;
         float r2 = dot(c, c);
-        // Lens-like chromatic aberration, growing toward the frame edges
-        vec2 off = c * uAberration * (0.4 + r2 * 3.0);
+        // Subtle lens chromatic aberration toward frame edges
+        vec2 off = c * uAberration * (0.4 + r2 * 2.4);
         vec3 col = vec3(
-          texture2D(tDiffuse, vUv + off).r,
+          texture2D(tDiffuse, clamp(vUv + off, 0.0, 1.0)).r,
           texture2D(tDiffuse, vUv).g,
-          texture2D(tDiffuse, vUv - off).b
+          texture2D(tDiffuse, clamp(vUv - off, 0.0, 1.0)).b
         );
         // Grade: cool lifted shadows, warm highlights
-        float l = dot(col, vec3(0.299, 0.587, 0.114));
+        float l = clamp(dot(col, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
         col = mix(col, col * vec3(0.93, 1.0, 1.08), (1.0 - l) * 0.3);
         col += vec3(0.006, 0.010, 0.018) * (1.0 - l);
         col = mix(col, col * vec3(1.05, 1.0, 0.95), smoothstep(0.55, 1.0, l) * 0.35);
-        // Soft vignette
+        // Soft vignette (animated film grain disabled to keep dark backdrop flicker-free)
         col *= 1.0 - uVignette * smoothstep(0.08, 0.5, r2);
-        // Film grain
-        float n = fract(sin(dot(vUv * uResolution + fract(uTime) * 97.0, vec2(12.9898, 78.233))) * 43758.5453);
-        col += (n - 0.5) * uGrain;
-        gl_FragColor = vec4(col, 1.0);
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
       }
     `,
   });

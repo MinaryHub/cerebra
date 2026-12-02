@@ -142,7 +142,7 @@ function backdrop(top: string, bottom: string): THREE.Mesh {
     uniforms: { uTop: { value: new THREE.Color(top) }, uBottom: { value: new THREE.Color(bottom) } },
     vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
     fragmentShader: `uniform vec3 uTop; uniform vec3 uBottom; varying vec3 vDir;
-      void main(){ vec3 c = mix(uBottom, uTop, smoothstep(-0.8, 0.9, vDir.y)); gl_FragColor = vec4(pow(c, vec3(2.2)), 1.0); }`,
+      void main(){ vec3 c = mix(uBottom, uTop, smoothstep(-0.8, 0.9, vDir.y)); gl_FragColor = vec4(pow(max(c, vec3(0.0001)), vec3(2.2)), 1.0); }`,
     side: THREE.BackSide,
     depthWrite: false,
   });
@@ -421,7 +421,8 @@ export class NeuronNetwork {
           vT = aT;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           vec3 n = normalize(normalMatrix * normal);
-          vFres = pow(1.0 - abs(dot(n, normalize(-mv.xyz))), 1.5);
+          vec3 vDir = -mv.xyz / max(length(mv.xyz), 1e-5);
+          vFres = pow(max(1.0 - abs(dot(n, vDir)), 1e-4), 1.5);
           gl_Position = projectionMatrix * mv;
         }
       `,
@@ -574,7 +575,9 @@ function membraneMaterial(color: string, opacity: number): THREE.ShaderMaterial 
         vY = wp.y;
         vec4 mv = viewMatrix * wp;
         vec3 n = normalize(normalMatrix * normal);
-        vFres = pow(1.0 - abs(dot(n, normalize(-mv.xyz))), 2.0);
+        vec3 vDir = -mv.xyz / max(length(mv.xyz), 1e-5);
+        float f = clamp(1.0 - abs(dot(n, vDir)), 0.0, 1.0);
+        vFres = f * f;
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -588,8 +591,9 @@ function membraneMaterial(color: string, opacity: number): THREE.ShaderMaterial 
       varying float vY;
       void main() {
         // Depolarisation band travelling down the membrane (action potential) and a whole-
-        // compartment glow for the postsynaptic potential
-        float wave = exp(-pow((vY - uWaveY) / 0.6, 2.0));
+        // compartment glow for the postsynaptic potential (use squaring, never pow(negative, 2.0)!)
+        float wd = (vY - uWaveY) / 0.6;
+        float wave = exp(-(wd * wd));
         vec3 col = uColor * (0.35 + 0.95 * vFres) + uGlow * (wave * 1.4 + uPost * 0.9);
         float a = uOpacity * (0.18 + 0.82 * vFres) + wave * 0.35 + uPost * 0.25;
         gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));

@@ -506,11 +506,11 @@ export function createCorticalTerritoryMeshes(
 
             float borderBand = smoothstep(0.28, 0.39, vMask) * (1.0 - smoothstep(0.41, 0.56, vMask));
 
-            vec3 N = normalize(vNormal);
-            vec3 V = normalize(vViewPos);
+            vec3 N = vNormal / max(length(vNormal), 1e-5);
+            vec3 V = vViewPos / max(length(vViewPos), 1e-5);
             vec3 L = normalize(vec3(0.55, 0.72, 0.62));
             float ndotl = max(dot(N, L), 0.0);
-            float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.1);
+            float fresnel = pow(max(1.0 - clamp(dot(N, V), 0.0, 1.0), 1e-4), 2.1);
 
             float gyriShade = 0.42 + 0.58 * vGyri;
             float lighting = (0.48 + 0.52 * ndotl) * gyriShade;
@@ -1270,6 +1270,9 @@ export function createVisualApparatus(): VisualApparatus {
     map: createIrisTexture(),
     roughness: 0.55,
     transparent: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const cornea = new THREE.MeshPhysicalMaterial({
     color: '#ffffff',
@@ -1308,7 +1311,7 @@ export function createVisualApparatus(): VisualApparatus {
     s.userData.regionId = 'eye';
     s.renderOrder = 1;
     const ir = new THREE.Mesh(irisGeo, iris);
-    ir.renderOrder = 1;
+    ir.renderOrder = 2;
     const co = new THREE.Mesh(corneaGeo, cornea);
     co.renderOrder = 5;
     eye.add(s, ir, co);

@@ -354,8 +354,9 @@ export class BrainScene implements SceneController {
       this.pickProxies.push(proxy);
     }
 
-    // Gyri-conforming 3D anatomical surface patches for all 9 cortical regions!
-    const corticalData = createCorticalTerritoryMeshes(leftLightGeo, rightLightGeo);
+    // Gyri-conforming 3D anatomical surface patches built from the EXACT same hemisphere geometry
+    // (guarantees zero z-fighting or gyri crown poke-through between cortex and territory patches!)
+    const corticalData = createCorticalTerritoryMeshes(leftGeo, rightGeo);
     this.leftCorticalGroup = corticalData.leftGroup;
     this.rightCorticalGroup = corticalData.rightGroup;
     this.corticalPatches = corticalData.patches;
@@ -388,9 +389,9 @@ export class BrainScene implements SceneController {
         varying vec3 vColor;
         varying float vAbsX;
         void main() {
-          vec3 N = normalize(vNormal);
-          vec3 V = normalize(vViewPos);
-          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8);
+          vec3 N = vNormal / max(length(vNormal), 1e-5);
+          vec3 V = vViewPos / max(length(vViewPos), 1e-5);
+          float fresnel = pow(max(1.0 - clamp(dot(N, V), 0.0, 1.0), 1e-4), 2.8);
           float gyri = smoothstep(0.32, 0.88, vColor.r);
           // Prevent bright Fresnel stacking along the flat medial longitudinal fissure wall
           float medialMask = smoothstep(0.08, 0.36, vAbsX);
@@ -546,25 +547,19 @@ export class BrainScene implements SceneController {
     // Deep-space backdrop: mood-tinted nebula + twinkling stars
     this.scene.add(this.cosmos.root);
 
-    // 6. Flicker-free Multisampled (MSAA) Post-Processing Bloom
+    // 6. Stable Non-MSAA Post-Processing Bloom
+    // NOTE: UnrealBloomPass blends back into readBuffer without clearing; using a multisampled
+    // (samples > 0) WebGLRenderTarget triggers severe alternating-frame flashing on ANGLE/Metal/D3D11 drivers.
     const supportsHalfFloatRT =
       this.renderer.capabilities.isWebGL2 &&
       (this.renderer.extensions.has('EXT_color_buffer_float') ||
         this.renderer.extensions.has('EXT_color_buffer_half_float'));
-    const gl = this.renderer.getContext();
-    const dbgInfo = gl.getExtension('WEBGL_debug_renderer_info');
-    const rendererStr = dbgInfo ? String(gl.getParameter(dbgInfo.UNMASKED_RENDERER_WEBGL)) : '';
-    const isSoftwareGL = /swiftshader|llvmpipe|software/i.test(rendererStr);
-    const maxSamples =
-      this.renderer.capabilities.isWebGL2 && !touch && !isSoftwareGL
-        ? Math.min(2, this.renderer.capabilities.maxSamples || 0)
-        : 0;
     const renderTarget = new THREE.WebGLRenderTarget(
       Math.max(1, Math.floor(width * this.pixelRatio)),
       Math.max(1, Math.floor(height * this.pixelRatio)),
       {
         type: supportsHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType,
-        samples: maxSamples,
+        samples: 0,
       }
     );
     this.composer = new EffectComposer(this.renderer, renderTarget);
@@ -577,7 +572,7 @@ export class BrainScene implements SceneController {
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.28, 0.48, 0.80);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
-    // Cinematic finish after tone mapping: chromatic aberration, vignette, grain, grade
+    // Cinematic finish after tone mapping: subtle vignette & color grade (no animated grain)
     this.cinematic = createCinematicPass();
     this.cinematic.uniforms.uResolution.value.set(width * this.pixelRatio, height * this.pixelRatio);
     this.composer.addPass(this.cinematic);
@@ -1037,12 +1032,12 @@ export class BrainScene implements SceneController {
     const live = this.liveStageRegion === 'eye';
     const lit = live || this.selectedRegionId === 'eye' || this.hoveredRegionId === 'eye';
     const active = this.activeRegionIds.has('eye');
-    const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.2);
-    const goal = lit ? 0.22 + 0.18 * pulse : active ? 0.08 : 0;
+    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(elapsed * 1.6);
+    const goal = lit ? 0.22 + 0.14 * pulse : active ? 0.08 : 0;
     m.sclera.emissive.copy(this.targetCoreColor);
     m.sclera.emissiveIntensity += (goal - m.sclera.emissiveIntensity) * 0.1;
     m.nerve.emissive.copy(this.targetCoreColor);
-    m.nerve.emissiveIntensity += ((live ? 0.35 + 0.25 * pulse : active ? 0.1 : 0) - m.nerve.emissiveIntensity) * 0.1;
+    m.nerve.emissiveIntensity += ((live ? 0.32 + 0.18 * pulse : active ? 0.1 : 0) - m.nerve.emissiveIntensity) * 0.1;
   }
 
   public setReducedMotion(reduce: boolean): void {
@@ -1125,7 +1120,7 @@ export class BrainScene implements SceneController {
       this.camera.position.copy(saved.target).add(saved.pos.clone().sub(saved.target).multiplyScalar(zoomIn ? 0.3 : 2.2));
       this.camGoalPos = saved.pos.clone();
       this.camGoalTarget = saved.target.clone();
-      this.bloomPass.strength = this.viewStyle === 'cortex' ? 0.24 : this.viewStyle === 'connectome' ? 0.58 : 0.46;
+      this.bloomPass.strength = this.viewStyle === 'cortex' ? 0.16 : this.viewStyle === 'connectome' ? 0.36 : 0.28;
       this.microLabelEls.forEach((el) => el.classList.remove('visible'));
       this.labelsLayer.classList.remove('micro');
     } else {
@@ -1138,7 +1133,7 @@ export class BrainScene implements SceneController {
       this.camera.position.copy(v.target).addScaledVector(v.dir, (zoomIn ? v.max * 1.6 : v.min * 0.5) * fit);
       this.camGoalPos = v.target.clone().addScaledVector(v.dir, v.dist * fit);
       this.camGoalTarget = v.target.clone();
-      this.bloomPass.strength = level === 1 ? 0.7 : 0.55;
+      this.bloomPass.strength = level === 1 ? 0.48 : 0.42;
       this.labelElements.forEach((el) => el.classList.remove('visible'));
       this.labelsLayer.classList.add('micro');
       this.microLabelData = level === 1 ? micro.network.labels() : micro.synapse.labels();
@@ -1190,21 +1185,20 @@ export class BrainScene implements SceneController {
   }
 
   /**
-   * Feed the cortical surface highlights: selected > live stage > hovered > active cortical
-   * regions glow on the cortex itself, so they stay visible in the opaque 외피 해부 view.
+   * Feed gentle underlying cortical tissue highlights that harmonize with the 3D cortical patches.
    */
   private updateCorticalHighlights(elapsed: number): void {
     const modeGain =
-      this.viewStyle === 'cortex' ? 0.7 : this.viewStyle === 'connectome' ? 0.25 : this.viewStyle === 'split' ? 0.5 : 0.6;
-    const beat = 0.5 + 0.5 * Math.sin(elapsed * 4.2);
+      this.viewStyle === 'cortex' ? 0.35 : this.viewStyle === 'connectome' ? 0.15 : this.viewStyle === 'split' ? 0.25 : 0.28;
+    const beat = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(elapsed * 1.6);
     const entries: { id: string; weight: number }[] = [];
     for (const r of BRAIN_REGIONS) {
       if (r.category !== 'cortex') continue;
       let weight = 0;
-      if (r.id === this.selectedRegionId) weight = 1.0;
-      else if (r.id === this.liveStageRegion) weight = 0.75 + 0.25 * beat;
-      else if (r.id === this.hoveredRegionId) weight = 0.6;
-      else if (this.activeRegionIds.has(r.id)) weight = 0.3;
+      if (r.id === this.selectedRegionId) weight = 0.85;
+      else if (r.id === this.liveStageRegion) weight = 0.65 + 0.20 * beat;
+      else if (r.id === this.hoveredRegionId) weight = 0.5;
+      else if (this.activeRegionIds.has(r.id)) weight = 0.22;
       if (weight > 0) entries.push({ id: r.id, weight });
     }
     entries.sort((a, b) => b.weight - a.weight);
@@ -1217,8 +1211,8 @@ export class BrainScene implements SceneController {
       const sides = r.mirror && Math.abs(r.position[0]) > 0.05 ? [1, -1] : [1];
       for (const sgn of sides) {
         if (n >= MAX_HIGHLIGHTS) break;
-        this.tissue.uHlPos.value[n].set(r.position[0] * sgn, r.position[1], r.position[2], r.radius * 1.35);
-        this.tissue.uHlColor.value[n].set(tmp.r, tmp.g, tmp.b, e.weight * modeGain * 0.85);
+        this.tissue.uHlPos.value[n].set(r.position[0] * sgn, r.position[1], r.position[2], r.radius * 1.25);
+        this.tissue.uHlColor.value[n].set(tmp.r, tmp.g, tmp.b, e.weight * modeGain * 0.75);
         n++;
       }
     }
@@ -1614,7 +1608,7 @@ export class BrainScene implements SceneController {
   };
 
   /**
-   * Every ~90 frames, if the average frame time is worse than ~38 fps, step the pixel ratio
+   * Every ~90 frames, if the average frame time is worse than ~28 fps, step the pixel ratio
    * down by 0.25 (never below 1). Only ever lowers, so it can't oscillate.
    */
   private adaptResolution(rawDt: number): void {
@@ -1626,7 +1620,7 @@ export class BrainScene implements SceneController {
     const avg = this.frameAcc / this.frameCount;
     this.frameAcc = 0;
     this.frameCount = 0;
-    if (avg > 1 / 38 && this.pixelRatio > 1) {
+    if (avg > 1 / 28 && this.pixelRatio > 1) {
       this.pixelRatio = Math.max(1, this.pixelRatio - 0.25);
       this.renderer.setPixelRatio(this.pixelRatio);
       this.composer.setPixelRatio(this.pixelRatio);

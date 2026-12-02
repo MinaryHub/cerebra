@@ -44,12 +44,13 @@ export class Cosmos {
           float neb = smoothstep(0.0, 0.7, n * 0.5 + 0.35);
           float wisps = smoothstep(0.35, 0.85, fbm(d * 3.4 - uTime * 0.004) * 0.5 + 0.5);
           col += uTint * neb * 0.15 + mix(uTint, vec3(0.55, 0.35, 0.85), 0.5) * wisps * neb * 0.11;
-          // Faint galactic band along a tilted great circle
-          float band = exp(-pow(dot(d, normalize(vec3(0.35, 1.0, 0.25))) / 0.22, 2.0));
+          // Faint galactic band along a tilted great circle (use squaring, never pow(negative, 2.0) which yields NaN in GLSL!)
+          float bandCoord = dot(d, normalize(vec3(0.35, 1.0, 0.25))) / 0.22;
+          float band = exp(-(bandCoord * bandCoord));
           col += vec3(0.05, 0.055, 0.075) * band * (0.6 + 0.4 * n);
           // Colours above are authored as display (sRGB) values; the composer tone-maps and
           // sRGB-encodes afterwards, so convert to linear or the sky turns into a bright haze.
-          gl_FragColor = vec4(pow(col, vec3(2.2)), 1.0);
+          gl_FragColor = vec4(pow(max(col, vec3(0.0001)), vec3(2.2)), 1.0);
         }
       `,
       side: THREE.BackSide,
@@ -103,9 +104,9 @@ export class Cosmos {
         varying float vTwinkle;
         void main() {
           vColor = aColor;
-          vTwinkle = 0.55 + 0.45 * sin(uTime * (0.6 + fract(aPhase * 7.3) * 1.6) + aPhase);
+          vTwinkle = 0.78 + 0.22 * sin(uTime * (0.4 + fract(aPhase * 7.3) * 0.6) + aPhase);
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = aSize * uPixelRatio * (1.0 + 0.25 * vTwinkle);
+          gl_PointSize = max(1.4, aSize * uPixelRatio);
           gl_Position = projectionMatrix * mv;
         }
       `,

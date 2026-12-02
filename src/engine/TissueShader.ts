@@ -177,7 +177,7 @@ float tsStructBump = 0.0; // > 0 when fine anatomical relief (folia, pontine fib
   if (uRealism > 0.001) {
     // Gyral crowns pale pink-beige, sulcal floors deep red-brown (baked ambient occlusion)
     float ao = smoothstep(0.0, 1.0, tsCrown);
-    vec3 tissue = mix(${glslColor(opts.sulcusColor)}, ${glslColor(opts.gyrusColor)}, pow(ao, 0.8));
+    vec3 tissue = mix(${glslColor(opts.sulcusColor)}, ${glslColor(opts.gyrusColor)}, pow(max(ao, 0.0001), 0.8));
     // Fine mottling of the pia mater
     float mottle = tsNoise(p * 11.0) * 0.5 + tsNoise(p * 27.0) * 0.25;
     tissue *= 1.0 + mottle * 0.07;
@@ -241,15 +241,25 @@ float tsStructBump = 0.0; // > 0 when fine anatomical relief (folia, pontine fib
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
 if (uRealism > 0.001 || tsStructBump > 0.0) {
-  // Derivative bump mapping (three.js perturbNormalArb) driven by the procedural height above
-  vec3 tsSigX = normalize(dFdx(-vViewPosition));
-  vec3 tsSigY = normalize(dFdy(-vViewPosition));
-  vec3 tsR1 = cross(tsSigY, normal);
-  vec3 tsR2 = cross(normal, tsSigX);
-  float tsDet = dot(tsSigX, tsR1) * faceDirection;
-  vec2 tsDH = vec2(dFdx(tsBumpH), dFdy(tsBumpH)) * 0.9 * max(uRealism, tsStructBump * 0.6);
-  vec3 tsGrad = sign(tsDet) * (tsDH.x * tsR1 + tsDH.y * tsR2);
-  normal = normalize(abs(tsDet) * normal - tsGrad);
+  // Derivative bump mapping (three.js perturbNormalArb) guarded against zero-length derivatives (prevents NaN bloom flashes!)
+  vec3 tsDx = dFdx(-vViewPosition);
+  vec3 tsDy = dFdy(-vViewPosition);
+  float tsLx = length(tsDx);
+  float tsLy = length(tsDy);
+  if (tsLx > 1e-5 && tsLy > 1e-5) {
+    vec3 tsSigX = tsDx / tsLx;
+    vec3 tsSigY = tsDy / tsLy;
+    vec3 tsR1 = cross(tsSigY, normal);
+    vec3 tsR2 = cross(normal, tsSigX);
+    float tsDet = dot(tsSigX, tsR1) * faceDirection;
+    if (abs(tsDet) > 1e-5) {
+      vec2 tsDH = vec2(dFdx(tsBumpH), dFdy(tsBumpH)) * 0.9 * max(uRealism, tsStructBump * 0.6);
+      vec3 tsGrad = sign(tsDet) * (tsDH.x * tsR1 + tsDH.y * tsR2);
+      vec3 tsPerturbed = abs(tsDet) * normal - tsGrad;
+      float tsPLen = length(tsPerturbed);
+      if (tsPLen > 1e-5) normal = tsPerturbed / tsPLen;
+    }
+  }
 }`
       )
       .replace(
@@ -259,7 +269,8 @@ if (uRealism > 0.001 || tsStructBump > 0.0) {
 totalEmissiveRadiance *= 1.0 - 0.9 * uRealism;
 // Subsurface-scattering stand-in: light bleeding through thin tissue warms grazing edges
 {
-  float tsRim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.5);
+  vec3 tsV = vViewPosition / max(length(vViewPosition), 1e-5);
+  float tsRim = pow(max(1.0 - clamp(dot(normal, tsV), 0.0, 1.0), 1e-4), 2.5);
   totalEmissiveRadiance += ${glslColor('#c2524a')} * tsRim * 0.16 * uRealism;
 }
 #ifdef TS_HIGHLIGHTS
