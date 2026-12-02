@@ -13,8 +13,11 @@ import {
   createSubcorticalStructures,
   createVisualApparatus,
   createBrainstemArteries,
+  createCorticalVasculature,
+  createCranialLandmarks,
   CEREBELLUM_FOLIA_CENTER,
   type CorticalPatchEntry,
+  type CorticalVasculature,
   type SubcorticalMeshes,
   type VisualApparatus,
 } from './BrainGeometry';
@@ -144,6 +147,12 @@ export class BrainScene implements SceneController {
   private readonly visual: VisualApparatus;
   /** Basilar / vertebral / posterior cerebral arteries (realistic tissue view only). */
   private readonly arteries: { root: THREE.Group; material: THREE.MeshPhysicalMaterial };
+  /** 3D draped cortical surface arteries/veins + ventral Circle of Willis. */
+  private readonly vasculature: CorticalVasculature;
+  /** Paired olfactory bulbs/tracts (CN I) + CN V / VII-VIII brainstem roots. */
+  private readonly cranialNerves: { root: THREE.Group; material: THREE.MeshPhysicalMaterial };
+  /** Procedural surgical-observatory studio HDR environment map for moist clearcoat realism. */
+  private readonly envMap: THREE.Texture | null = null;
   private eyeOpacityGoal = 0.92;
   private showAtlasMap = false;
   private lastHemisphereOrderRightFront = true;
@@ -262,10 +271,44 @@ export class BrainScene implements SceneController {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
 
-    // 2. Scene & Deep Midnight Observatory Atmosphere
+    // 2. Scene & Deep Midnight Observatory Atmosphere + Procedural Studio IBL Environment
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#060a12');
     this.scene.fog = new THREE.FogExp2('#060a12', 0.042);
+
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color('#070b14');
+      // Overhead warm-white surgical softbox + cool lateral observatory bounce panels
+      const makeLightPanel = (w: number, h: number, hex: string, intensity: number) =>
+        new THREE.Mesh(
+          new THREE.PlaneGeometry(w, h),
+          new THREE.MeshBasicMaterial({
+            color: new THREE.Color(hex).multiplyScalar(intensity),
+            side: THREE.DoubleSide,
+          })
+        );
+      const topSoftbox = makeLightPanel(8, 8, '#fff7ed', 2.4);
+      topSoftbox.position.set(1.5, 7.5, 2.0);
+      topSoftbox.lookAt(0, 0, 0);
+      const leftSoftbox = makeLightPanel(6, 5, '#dbeafe', 1.5);
+      leftSoftbox.position.set(-7.5, 2.5, 3.0);
+      leftSoftbox.lookAt(0, 0, 0);
+      const rightRim = makeLightPanel(6, 5, '#fef3c7', 1.35);
+      rightRim.position.set(7.5, 2.0, -3.5);
+      rightRim.lookAt(0, 0, 0);
+      const lowBounce = makeLightPanel(9, 9, '#1e293b', 0.65);
+      lowBounce.position.set(0, -6.5, 1.5);
+      lowBounce.lookAt(0, 0, 0);
+      envScene.add(topSoftbox, leftSoftbox, rightRim, lowBounce);
+      const envRT = pmrem.fromScene(envScene, 0.045);
+      this.envMap = envRT.texture;
+      this.scene.environment = this.envMap;
+      pmrem.dispose();
+    } catch {
+      this.envMap = null;
+    }
 
     // 3. Camera & OrbitControls
     this.camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
@@ -462,8 +505,8 @@ export class BrainScene implements SceneController {
         vessels: true,
         lobes: true,
         highlights: true,
-        gyrusColor: '#f2cfc2',
-        sulcusColor: '#8c4b45',
+        gyrusColor: '#f0ccc0',
+        sulcusColor: '#6d2a28',
         cacheKey: key,
       });
     }
@@ -473,8 +516,8 @@ export class BrainScene implements SceneController {
       vessels: true,
       lobes: false,
       highlights: false,
-      gyrusColor: '#e7b9ac',
-      sulcusColor: '#7a3a37',
+      gyrusColor: '#e4b3a6',
+      sulcusColor: '#652827',
       cacheKey: 'cerebellum',
       foliaCenter: CEREBELLUM_FOLIA_CENTER,
     });
@@ -484,8 +527,8 @@ export class BrainScene implements SceneController {
       vessels: false,
       lobes: false,
       highlights: false,
-      gyrusColor: '#ead6ca',
-      sulcusColor: '#a07a6e',
+      gyrusColor: '#e9d2c4',
+      sulcusColor: '#8d6459',
       cacheKey: 'brainstem',
       ponsY: [-1.44, -0.86],
     });
@@ -523,10 +566,17 @@ export class BrainScene implements SceneController {
     // Eyes + optic nerves / chiasm / tracts (the vision pathway now starts at the retina)
     this.visual = createVisualApparatus();
     this.arteries = createBrainstemArteries(this.brainstem.geometry);
+    // 3D draped superficial cortical arteries/veins (MCA, Trolard, Labbé) + Circle of Willis + CN I/V/VII-VIII
+    this.vasculature = createCorticalVasculature(leftGeo, rightGeo);
+    this.leftHemi.add(this.vasculature.leftGroup);
+    this.rightHemi.add(this.vasculature.rightGroup);
+    this.cranialNerves = createCranialLandmarks();
 
     this.brainRoot.add(
       this.visual.root,
       this.arteries.root,
+      this.vasculature.baseGroup,
+      this.cranialNerves.root,
       subData.root,
       this.pathways.root,
       this.cerebellum,
@@ -862,13 +912,14 @@ export class BrainScene implements SceneController {
     // Eyes are context, not cortex: near-opaque, faded in the fibre-only connectome view
     this.eyeOpacityGoal = style === 'connectome' ? 0.3 : realistic ? 1 : 0.92;
     for (const m of [this.leftMat, this.rightMat, this.cerebellumMat, this.brainstemMat]) {
-      // Moist pia: softer base, glossy clearcoat film and a faint warm sheen
-      m.roughness = realistic ? 0.62 : 0.34;
-      m.clearcoat = realistic ? 0.32 : 0.55;
-      m.clearcoatRoughness = realistic ? 0.38 : 0.28;
-      m.sheen = realistic ? 0.5 : 0;
+      // Moist pia mater & arachnoid CSF film: glossy clearcoat specular + warm sheen + studio IBL reflection
+      m.roughness = realistic ? 0.48 : 0.34;
+      m.clearcoat = realistic ? 0.72 : 0.52;
+      m.clearcoatRoughness = realistic ? 0.18 : 0.28;
+      m.envMapIntensity = realistic ? 0.92 : 0.55;
+      m.sheen = realistic ? 0.45 : 0;
       m.sheenColor.set('#ffd6cc');
-      m.sheenRoughness = 0.45;
+      m.sheenRoughness = 0.42;
     }
 
     const setMatMode = (mat: THREE.MeshPhysicalMaterial, transparent: boolean, opacity: number) => {
@@ -1617,10 +1668,21 @@ export class BrainScene implements SceneController {
     const rl = this.tissue.uRealism.value;
     this.hemiLight.color.copy(this.hemiSkyCool).lerp(this.hemiSkyWarm, rl);
     this.hemiLight.groundColor.copy(this.hemiGroundCool).lerp(this.hemiGroundWarm, rl);
-    this.hemiLight.intensity = 0.72 + 0.25 * rl;
+    this.hemiLight.intensity = 0.72 + 0.28 * rl;
     this.arteries.material.opacity = rl;
     this.arteries.root.visible = rl > 0.02;
-    this.rimLight.intensity = 1.25 - 0.75 * rl; // mood-tinted rim would otherwise cast blue/red onto tissue
+    const showVasc = rl > 0.02;
+    this.vasculature.arteryMat.opacity = rl * 0.94;
+    this.vasculature.veinMat.opacity = rl * 0.88;
+    this.vasculature.arteryMat.depthWrite = rl > 0.85;
+    this.vasculature.veinMat.depthWrite = rl > 0.85;
+    this.vasculature.leftGroup.visible = showVasc;
+    this.vasculature.rightGroup.visible = showVasc;
+    this.vasculature.baseGroup.visible = showVasc;
+    const cnOp = this.viewStyle === 'connectome' ? 0.16 : 0.34 + 0.66 * rl;
+    this.cranialNerves.material.opacity = cnOp;
+    this.cranialNerves.material.depthWrite = rl > 0.85;
+    this.rimLight.intensity = 1.25 - 0.82 * rl; // mood-tinted rim would otherwise cast blue/red onto tissue
     // Camera-relative key light: the fixed key comes from +x, leaving the left lateral surface
     // flat-lit. Raking light from the viewer's upper-left brings out gyri from any angle.
     const camRight = this.tmpV1.setFromMatrixColumn(this.camera.matrixWorld, 0);
@@ -1630,7 +1692,7 @@ export class BrainScene implements SceneController {
       .addScaledVector(camRight, -3.2)
       .addScaledVector(camUp, 3.6);
     this.headLight.target.position.copy(this.controls.target);
-    this.headLight.intensity = 0.25 + 1.15 * rl;
+    this.headLight.intensity = 0.25 + 1.25 * rl;
     this.brainRoot.updateMatrixWorld();
     this.updateProjectedLabels();
 
@@ -1669,6 +1731,7 @@ export class BrainScene implements SceneController {
     this.canvas.removeEventListener('wheel', this.handleWheel);
     this.controls.dispose();
     this.timer.dispose();
+    this.envMap?.dispose();
     this.renderer.dispose();
   }
 }

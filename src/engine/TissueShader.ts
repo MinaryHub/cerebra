@@ -166,42 +166,73 @@ ${SIMPLEX_GLSL}`
 // Procedural height for bump mapping (micro relief of the pia + raised surface vessels)
 float tsBumpH = 0.0;
 float tsStructBump = 0.0; // > 0 when fine anatomical relief (folia, pontine fibres) is drawn
+float tsWetMask = 0.0;    // 0..1 wetness boost (vessels + CSF sulcal meniscus)
+float tsCrownVal = 0.7;
 {
   #ifdef USE_COLOR
   float tsCrown = clamp((vColor.r - ${opts.crownMin.toFixed(3)}) / ${(opts.crownMax - opts.crownMin).toFixed(3)}, 0.0, 1.0);
   #else
   float tsCrown = 0.7;
   #endif
+  tsCrownVal = tsCrown;
   vec3 p = vTsObj;
 
+  // Fine organic pial micro-relief even in translucent view (subtle tactile gyral depth)
+  float microPia = (tsNoise(p * 34.0) * 0.55 + tsNoise(p * 78.0) * 0.30 + tsNoise(p * 145.0) * 0.15);
+  tsBumpH = microPia * 0.14;
+  tsStructBump = 0.24;
+
   if (uRealism > 0.001) {
-    // Gyral crowns pale pink-beige, sulcal floors deep red-brown (baked ambient occlusion)
+    // Rich living-tissue albedo: warm pale ivory-rose gyral crowns, deep oxygenated crimson-umber sulci
     float ao = smoothstep(0.0, 1.0, tsCrown);
-    vec3 tissue = mix(${glslColor(opts.sulcusColor)}, ${glslColor(opts.gyrusColor)}, pow(max(ao, 0.0001), 0.8));
-    // Fine mottling of the pia mater
-    float mottle = tsNoise(p * 11.0) * 0.5 + tsNoise(p * 27.0) * 0.25;
-    tissue *= 1.0 + mottle * 0.07;
-    tsBumpH = (tsNoise(p * 38.0) * 0.5 + tsNoise(p * 85.0) * 0.25) * 0.12;
-    tissue = mix(tissue, tissue * vec3(1.05, 0.93, 0.93), smoothstep(0.2, 0.8, tsNoise(p * 1.6) * 0.5 + 0.5) * 0.35);
+    float aoCurve = pow(max(ao, 0.0001), 0.74);
+    vec3 midWall = mix(${glslColor(opts.sulcusColor)}, ${glslColor(opts.gyrusColor)}, 0.52) * vec3(1.04, 0.88, 0.86);
+    vec3 tissue = aoCurve < 0.48
+      ? mix(${glslColor(opts.sulcusColor)}, midWall, aoCurve / 0.48)
+      : mix(midWall, ${glslColor(opts.gyrusColor)}, (aoCurve - 0.48) / 0.52);
+
+    // Organic cellular pia mater mottling & subtle regional perfusion warmth
+    float mottle = tsNoise(p * 10.5) * 0.5 + tsNoise(p * 26.0) * 0.28 + tsNoise(p * 54.0) * 0.14;
+    tissue *= 1.0 + mottle * 0.085;
+    float perfPatch = smoothstep(0.18, 0.82, tsNoise(p * 1.7 + 1.4) * 0.5 + 0.5);
+    tissue = mix(tissue, tissue * vec3(1.06, 0.90, 0.89), perfPatch * 0.42);
+
+    // Translucent pearlescent arachnoid mater veil glistening lightly over sulcal valleys (CSF film)
+    float arachnoidBand = smoothstep(0.06, 0.34, ao) * (1.0 - smoothstep(0.36, 0.68, ao));
+    float arachnoidWeb = smoothstep(0.15, 0.75, tsNoise(p * 6.5 - 2.3) * 0.5 + 0.5);
+    float arachnoid = arachnoidBand * (0.45 + 0.55 * arachnoidWeb);
+    tissue = mix(tissue, ${glslColor('#eadfd8')}, arachnoid * 0.24);
+    tsWetMask = max(tsWetMask, arachnoid * 0.65);
+
     #ifdef TS_VESSELS
-    // Surface veins: thin ridged-noise filaments, denser along sulci, plus a fine capillary web
-    // A low-frequency mask breaks the ridge lines into separate branching segments
-    vec3 q = p * 1.45 + 0.45 * vec3(tsNoise(p * 1.1 + 7.1), tsNoise(p * 1.1 - 3.7), tsNoise(p * 1.1 + 2.9));
-    float vein = 1.0 - abs(tsNoise(q));
-    float mask = smoothstep(0.05, 0.45, tsNoise(p * 0.8 + 5.3));
-    // Width varies along the vessel (tapering branches), wider than before so veins read clearly
-    float widthVar = 0.9 + 0.04 * tsNoise(p * 3.1 + 2.2);
-    float big = smoothstep(widthVar, widthVar + 0.07, vein) * mask;
-    vec3 q2 = p * 3.6 + 0.3 * vec3(tsNoise(p * 2.7 - 1.3), tsNoise(p * 2.7 + 8.8), tsNoise(p * 2.7 + 4.1));
-    float mask2 = smoothstep(0.3, 0.65, tsNoise(p * 1.7 - 9.1));
-    float twig = smoothstep(0.935, 0.985, 1.0 - abs(tsNoise(q2))) * mask2;
-    float sulcBias = 0.6 + 0.4 * (1.0 - ao);
-    // Cortical veins: deoxygenated blood reads purple-blue through the thin vessel wall
-    tissue = mix(tissue, ${glslColor('#4b2443')}, big * 0.8 * sulcBias);
-    tissue = mix(tissue, ${glslColor('#7a2f43')}, twig * 0.28 * sulcBias);
-    // Vessels sit on top of the surface: raise them in the height field so they catch light
-    tsBumpH += big * 1.2 + twig * 0.5;
+    // 1. Major superficial cortical veins (deep deoxygenated burgundy-plum, concentrated along sulci)
+    vec3 qv = p * 1.42 + 0.48 * vec3(tsNoise(p * 1.05 + 7.1), tsNoise(p * 1.05 - 3.7), tsNoise(p * 1.05 + 2.9));
+    float veinRidge = 1.0 - abs(tsNoise(qv));
+    float veinMask = smoothstep(0.02, 0.42, tsNoise(p * 0.82 + 5.3));
+    float veinW = 0.895 + 0.042 * tsNoise(p * 3.0 + 2.2);
+    float bigVein = smoothstep(veinW, veinW + 0.068, veinRidge) * veinMask;
+
+    // 2. Oxygenated pial arteries (crimson branching filaments meandering across gyral crowns & into sulci)
+    vec3 qa = p * 2.15 + 0.42 * vec3(tsNoise(p * 1.6 - 4.2), tsNoise(p * 1.6 + 6.3), tsNoise(p * 1.6 - 1.9));
+    float artRidge = 1.0 - abs(tsNoise(qa));
+    float artMask = smoothstep(0.12, 0.54, tsNoise(p * 1.15 - 6.7));
+    float artBranch = smoothstep(0.915, 0.975, artRidge) * artMask;
+
+    // 3. Fine capillary pia web (micro-perfusion network visible up close)
+    vec3 qc = p * 4.4 + 0.28 * vec3(tsNoise(p * 3.1 - 1.3), tsNoise(p * 3.1 + 8.8), tsNoise(p * 3.1 + 4.1));
+    float capMask = smoothstep(0.24, 0.66, tsNoise(p * 1.85 - 9.1));
+    float capillary = smoothstep(0.925, 0.982, 1.0 - abs(tsNoise(qc))) * capMask;
+
+    float sulcBias = 0.55 + 0.45 * (1.0 - ao);
+    tissue = mix(tissue, ${glslColor('#3a1834')}, bigVein * 0.86 * sulcBias);
+    tissue = mix(tissue, ${glslColor('#8e1b29')}, artBranch * 0.72 * (0.65 + 0.35 * ao));
+    tissue = mix(tissue, ${glslColor('#9d3240')}, capillary * 0.34 * sulcBias);
+
+    // Physically raise vessels in the height field & mark them wet/glossy
+    tsBumpH += bigVein * 1.45 + artBranch * 0.92 + capillary * 0.42;
+    tsWetMask = max(tsWetMask, clamp(bigVein * 1.1 + artBranch * 0.95 + capillary * 0.4, 0.0, 1.0));
     #endif
+
     diffuseColor.rgb = mix(diffuseColor.rgb, tissue, uRealism);
   }
 
@@ -211,10 +242,10 @@ float tsStructBump = 0.0; // > 0 when fine anatomical relief (folia, pontine fib
     // narrow fissures; gentle noise makes them waver and occasionally branch like real folia
     vec3 fd = p - TS_FOLIA;
     float fpol = acos(clamp(fd.y / max(length(vec3(fd.x * 0.7, fd.y, fd.z)), 1e-4), -1.0, 1.0));
-    float fw = sin(fpol * 90.0 + tsNoise(p * 2.2) * 1.8);
-    float crease = smoothstep(0.45, 0.98, -fw);
-    diffuseColor.rgb *= 1.0 - crease * 0.5;
-    tsBumpH += (0.5 + 0.5 * fw) * 0.4;
+    float fw = sin(fpol * 96.0 + tsNoise(p * 2.3) * 1.85);
+    float crease = smoothstep(0.42, 0.98, -fw);
+    diffuseColor.rgb *= 1.0 - crease * 0.54;
+    tsBumpH += (0.5 + 0.5 * fw) * 0.48;
     tsStructBump = 1.0;
   }
   #endif
@@ -222,9 +253,9 @@ float tsStructBump = 0.0; // > 0 when fine anatomical relief (folia, pontine fib
   {
     // Transverse pontine fibres wrapping the front of the pons
     float band = smoothstep(TS_PONS.x, TS_PONS.x + 0.06, p.y) * (1.0 - smoothstep(TS_PONS.y - 0.06, TS_PONS.y, p.y));
-    float fib = sin(p.y * 170.0 + tsNoise(p * 7.0) * 0.8);
-    diffuseColor.rgb *= 1.0 - band * smoothstep(0.3, 1.0, -fib) * 0.14;
-    tsBumpH += band * (0.5 + 0.5 * fib) * 0.12;
+    float fib = sin(p.y * 175.0 + tsNoise(p * 7.2) * 0.85);
+    diffuseColor.rgb *= 1.0 - band * smoothstep(0.3, 1.0, -fib) * 0.16;
+    tsBumpH += band * (0.5 + 0.5 * fib) * 0.16;
     tsStructBump = max(tsStructBump, band);
   }
   #endif
@@ -235,6 +266,17 @@ float tsStructBump = 0.0; // > 0 when fine anatomical relief (folia, pontine fib
     diffuseColor.rgb = mix(diffuseColor.rgb, vTsLobe * shade, uLobeMix * 0.62);
   }
   #endif
+}`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+if (uRealism > 0.001) {
+  // Wet living tissue roughness variation: glossy vessels & CSF film, moist satin gyri, matte deep sulcal floors
+  float sulcMatte = (1.0 - smoothstep(0.05, 0.55, tsCrownVal)) * 0.24;
+  float microRough = tsNoise(vTsObj * 24.0) * 0.07;
+  float livingRough = clamp(roughnessFactor + sulcMatte + microRough - tsWetMask * 0.28, 0.16, 0.82);
+  roughnessFactor = mix(roughnessFactor, livingRough, uRealism);
 }`
       )
       .replace(
@@ -253,7 +295,8 @@ if (uRealism > 0.001 || tsStructBump > 0.0) {
     vec3 tsR2 = cross(normal, tsSigX);
     float tsDet = dot(tsSigX, tsR1) * faceDirection;
     if (abs(tsDet) > 1e-5) {
-      vec2 tsDH = vec2(dFdx(tsBumpH), dFdy(tsBumpH)) * 0.9 * max(uRealism, tsStructBump * 0.6);
+      float bumpGain = mix(tsStructBump * 0.45, 1.05, uRealism);
+      vec2 tsDH = vec2(dFdx(tsBumpH), dFdy(tsBumpH)) * bumpGain;
       vec3 tsGrad = sign(tsDet) * (tsDH.x * tsR1 + tsDH.y * tsR2);
       vec3 tsPerturbed = abs(tsDet) * normal - tsGrad;
       float tsPLen = length(tsPerturbed);
@@ -266,12 +309,14 @@ if (uRealism > 0.001 || tsStructBump > 0.0) {
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
 // Living tissue does not self-illuminate: fade the stylised blue emissive as realism rises
-totalEmissiveRadiance *= 1.0 - 0.9 * uRealism;
-// Subsurface-scattering stand-in: light bleeding through thin tissue warms grazing edges
+totalEmissiveRadiance *= 1.0 - 0.92 * uRealism;
+// Subsurface scattering (SSS): warm oxygenated blood glow bleeding through thin gyral crowns & grazing silhouettes
 {
   vec3 tsV = vViewPosition / max(length(vViewPosition), 1e-5);
-  float tsRim = pow(max(1.0 - clamp(dot(normal, tsV), 0.0, 1.0), 1e-4), 2.5);
-  totalEmissiveRadiance += ${glslColor('#c2524a')} * tsRim * 0.16 * uRealism;
+  float tsNdotV = clamp(dot(normal, tsV), 0.0, 1.0);
+  float tsRim = pow(max(1.0 - tsNdotV, 1e-4), 2.3);
+  float tsCrownWarm = smoothstep(0.35, 0.95, tsCrownVal) * (0.28 + 0.72 * tsRim);
+  totalEmissiveRadiance += ${glslColor('#c9453e')} * (tsRim * 0.18 + tsCrownWarm * 0.065) * uRealism;
 }
 #ifdef TS_HIGHLIGHTS
 for (int i = 0; i < TS_MAX_HL; i++) {
