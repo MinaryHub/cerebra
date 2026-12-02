@@ -202,13 +202,15 @@ export class Tractography {
         varying float vT;
         varying float vPhase;
         void main() {
-          // A soft pulse of light travels along every fibre at its own phase
-          float flow = pow(fract(vT * 1.3 - uTime * 0.2 + vPhase), 6.0);
+          // A soft pulse of light travels along every fibre at its own phase (no pow(0.0, ...) NaN risk)
+          float ph = fract(vT * 1.3 - uTime * 0.16 + vPhase);
+          float ph2 = ph * ph;
+          float flow = ph2 * ph2 * ph2;
           float ends = smoothstep(0.0, 0.08, vT) * smoothstep(1.0, 0.92, vT);
           // Kept modest: hundreds of fibres converge in the internal capsule and additive
           // blending would otherwise saturate to white there and wash out the direction colours
-          vec3 col = vColor * (0.7 + 1.4 * flow);
-          float alpha = uIntensity * ends * (0.19 + 0.42 * flow);
+          vec3 col = vColor * (0.68 + 1.15 * flow);
+          float alpha = uIntensity * ends * (0.17 + 0.34 * flow);
           gl_FragColor = vec4(col * alpha, alpha);
         }
       `,
