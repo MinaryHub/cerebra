@@ -176,40 +176,57 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 288, heig
     const sy = 1 + 0.35 * wFrontal + 0.22 * wTemporal - 0.25 * wCentral;
     const sz = 1 - 0.25 * wFrontal - 0.16 * wTemporal + 0.45 * wCentral;
 
-    // 4c. Named secondary sulci on the lateral convexity (shallower than the primary fissures)
+    // 4c. Named secondary & medial sulci (lateral temporal/frontal/parietal + medial calcarine & cingulate)
     let secondaryIndent = 0;
-    if (lat > 0.28) {
-      const latW = sat((lat - 0.28) / 0.3);
-      const groove = (d: number, width: number) => Math.exp(-((d / width) ** 2));
-      // Superior temporal sulcus — parallel to and below the Sylvian fissure
-      secondaryIndent += groove(ny - (ySyl - 0.25), 0.06) * wTemporal * sat((0.6 - nz) / 0.3);
+    const groove = (d: number, width: number) => Math.exp(-((d / width) ** 2));
+    if (lat > 0.26) {
+      const latW = sat((lat - 0.26) / 0.28);
+      // Superior & inferior temporal sulci — parallel below the Sylvian fissure
+      secondaryIndent += groove(ny - (ySyl - 0.24), 0.058) * wTemporal * sat((0.6 - nz) / 0.3) * 1.05;
+      secondaryIndent += groove(ny - (ySyl - 0.44), 0.055) * wTemporal * sat((0.45 - nz) / 0.3) * 0.72;
       // Superior & inferior frontal sulci — horizontal grooves splitting the frontal gyri
-      secondaryIndent += groove(ny - (0.56 - 0.12 * nz), 0.055) * wFrontal * 0.9;
-      secondaryIndent += groove(ny - (0.16 - 0.18 * nz), 0.055) * wFrontal * 0.8;
+      secondaryIndent += groove(ny - (0.56 - 0.12 * nz), 0.055) * wFrontal * 0.95;
+      secondaryIndent += groove(ny - (0.16 - 0.18 * nz), 0.055) * wFrontal * 0.85;
       // Precentral & postcentral sulci — bracketing the motor and sensory strips
       const strip = sat((ny - ySyl - 0.05) / 0.15);
-      secondaryIndent += groove(nz - (zCen + 0.15), 0.045) * strip * 0.85;
-      secondaryIndent += groove(nz - (zCen - 0.14), 0.045) * strip * 0.75;
+      secondaryIndent += groove(nz - (zCen + 0.15), 0.044) * strip * 0.90;
+      secondaryIndent += groove(nz - (zCen - 0.14), 0.044) * strip * 0.80;
       // Intraparietal sulcus — between the superior and inferior parietal lobules
       const parietalZone = sat((zCen - 0.14 - nz) / 0.1) * sat((nz - zPOl) / 0.12);
-      secondaryIndent += groove(ny - (0.46 + 0.12 * nz), 0.05) * parietalZone * 0.85;
+      secondaryIndent += groove(ny - (0.46 + 0.12 * nz), 0.05) * parietalZone * 0.90;
       secondaryIndent *= latW;
+    } else if (lat < 0.05) {
+      const medW = sat((0.05 - lat) / 0.22);
+      // Calcarine Sulcus on medial occipital wall (V1 landmark)
+      const calcZone = sat((-0.45 - nz) / 0.2);
+      secondaryIndent += groove(ny - (-0.08 - 0.12 * (nz + 0.7)), 0.055) * calcZone * medW * 0.95;
+      // Cingulate Sulcus arching over corpus callosum on medial frontal/parietal wall
+      const cingY = 0.56 - 0.38 * ((nz - 0.12) ** 2);
+      const cingZone = sat((nz + 0.35) / 0.2) * sat((0.78 - nz) / 0.2);
+      secondaryIndent += groove(ny - cingY, 0.052) * cingZone * medW * 0.82;
     }
 
-    // 5. Realistic Gyri & Sulci Convolution via Smooth Domain-Warped 3D Folding
-    const foldVal = corticalFold(
-      x * 1.05 + side * 0.17,
-      y * 1.05 * sy,
-      z * 1.05 * sz
+    // 5. Realistic Multi-Octave Gyri & Sulci Convolution via Smooth Domain-Warped 3D Folding
+    const primaryFold = corticalFold(
+      x * 1.06 + side * 0.17,
+      y * 1.06 * sy,
+      z * 1.06 * sz
     );
-    const medialDamp = lat < 0.04 ? 0.28 : 1.0;
+    // Tertiary higher-frequency gyral dimples & secondary branching sulci for lifelike packed folds
+    const tertiaryFold = corticalFold(
+      x * 2.05 - side * 0.43,
+      y * 2.05 * sy + 0.31,
+      z * 2.05 * sz - 0.27
+    );
+    const foldVal = sat(primaryFold * 0.86 + tertiaryFold * 0.18 - 0.04);
+    const medialDamp = lat < 0.04 ? 0.34 : 1.0;
 
     const sulcusCarve =
-      (foldVal - 0.7) * 0.15 * medialDamp -
-      sylvianIndent * 0.24 -
-      centralIndent * 0.07 -
-      poIndent * 0.05 -
-      secondaryIndent * 0.045;
+      (foldVal - 0.7) * 0.162 * medialDamp -
+      sylvianIndent * 0.255 -
+      centralIndent * 0.078 -
+      poIndent * 0.055 -
+      secondaryIndent * 0.050;
 
     // Carving is applied in a second pass along the true normal of this base shape
     carves[i] = sulcusCarve;
@@ -218,7 +235,7 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 288, heig
     // Encode anatomical curvature / ambient occlusion in vertex color
     const depth = Math.max(
       0,
-      Math.min(1, foldVal - sylvianIndent * 0.75 - centralIndent * 0.45 - secondaryIndent * 0.4 - poIndent * 0.3)
+      Math.min(1, foldVal - sylvianIndent * 0.78 - centralIndent * 0.48 - secondaryIndent * 0.44 - poIndent * 0.34)
     );
     depths[i] = depth;
 
@@ -2141,5 +2158,335 @@ export function createBrainstemArteries(stem: THREE.BufferGeometry): { root: THR
       0.024
     );
   }
+  return { root, material };
+}
+
+export interface CorticalVasculature {
+  leftGroup: THREE.Group;
+  rightGroup: THREE.Group;
+  baseGroup: THREE.Group;
+  arteryMat: THREE.MeshPhysicalMaterial;
+  veinMat: THREE.MeshPhysicalMaterial;
+}
+
+/**
+ * Generates anatomically draped 3D superficial cortical arteries (Middle Cerebral Artery branches
+ * fanning from the Sylvian fissure), cortical bridging veins (Veins of Trolard & Labbé),
+ * and the ventral Circle of Willis arterial polygon.
+ * Left & right trees attach directly to leftHemi/rightHemi so they ride smoothly with split-cutaway.
+ */
+export function createCorticalVasculature(
+  leftRefGeo: THREE.BufferGeometry,
+  rightRefGeo: THREE.BufferGeometry
+): CorticalVasculature {
+  const arteryMat = new THREE.MeshPhysicalMaterial({
+    color: '#9e1c28',
+    emissive: '#380910',
+    emissiveIntensity: 0.22,
+    roughness: 0.24,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.14,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const veinMat = new THREE.MeshPhysicalMaterial({
+    color: '#3a1b3d',
+    emissive: '#170a24',
+    emissiveIntensity: 0.18,
+    roughness: 0.26,
+    clearcoat: 0.88,
+    clearcoatRoughness: 0.16,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+
+  const leftGroup = new THREE.Group();
+  leftGroup.name = 'LeftCorticalVasculature';
+  const rightGroup = new THREE.Group();
+  rightGroup.name = 'RightCorticalVasculature';
+  const baseGroup = new THREE.Group();
+  baseGroup.name = 'CircleOfWillis';
+
+  /** Snap a unit-sphere direction (nx, ny, nz) onto the sculpted hemisphere surface + tiny outward offset. */
+  const snapSurface = (
+    geo: THREE.BufferGeometry,
+    nx: number,
+    ny: number,
+    nz: number,
+    lift = 0.018
+  ): THREE.Vector3 => {
+    const inv = 1 / (Math.hypot(nx, ny, nz) || 1);
+    const tx = nx * inv;
+    const ty = ny * inv;
+    const tz = nz * inv;
+    const sc = geo.userData.sphereCoords as Float32Array;
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const nrm = geo.attributes.normal as THREE.BufferAttribute;
+    let bestI = 0;
+    let bestDot = -2;
+    const count = pos.count;
+    // Stride-4 coarse scan + local refinement keeps startup < 10ms even on 288x216 hemispheres
+    for (let i = 0; i < count; i += 4) {
+      const d = sc[i * 3] * tx + sc[i * 3 + 1] * ty + sc[i * 3 + 2] * tz;
+      if (d > bestDot) {
+        bestDot = d;
+        bestI = i;
+      }
+    }
+    const lo = Math.max(0, bestI - 6);
+    const hi = Math.min(count - 1, bestI + 6);
+    for (let i = lo; i <= hi; i++) {
+      const d = sc[i * 3] * tx + sc[i * 3 + 1] * ty + sc[i * 3 + 2] * tz;
+      if (d > bestDot) {
+        bestDot = d;
+        bestI = i;
+      }
+    }
+    return new THREE.Vector3(
+      pos.getX(bestI) + nrm.getX(bestI) * lift,
+      pos.getY(bestI) + nrm.getY(bestI) * lift,
+      pos.getZ(bestI) + nrm.getZ(bestI) * lift
+    );
+  };
+
+  /** Builds a smoothly tapering vessel tube draped densely across the actual gyral surface. */
+  const addDrapedVessel = (
+    geo: THREE.BufferGeometry,
+    group: THREE.Group,
+    side: -1 | 1,
+    waypoints: [number, number, number][], // [lat, ny, nz]
+    rStart: number,
+    rEnd: number,
+    mat: THREE.MeshPhysicalMaterial,
+    order: number
+  ) => {
+    // Dense sphere-space subdivision ensures the vessel follows every gyral crown cleanly
+    const densePts: THREE.Vector3[] = [];
+    const stepsPerSeg = 6;
+    for (let i = 0; i < waypoints.length - 1; i++) {
+      const a = waypoints[i];
+      const b = waypoints[i + 1];
+      const endK = i === waypoints.length - 2 ? stepsPerSeg : stepsPerSeg - 1;
+      for (let k = 0; k <= endK; k++) {
+        const t = k / stepsPerSeg;
+        const lat = a[0] + (b[0] - a[0]) * t;
+        const ny = a[1] + (b[1] - a[1]) * t;
+        const nz = a[2] + (b[2] - a[2]) * t;
+        densePts.push(snapSurface(geo, lat * side, ny, nz, 0.017));
+      }
+    }
+    const curve = new THREE.CatmullRomCurve3(densePts);
+    const segs = densePts.length * 2;
+    const radSegs = 7;
+    const tubeGeo = new THREE.TubeGeometry(curve, segs, rStart, radSegs, false);
+    const tp = tubeGeo.attributes.position as THREE.BufferAttribute;
+    const ctr = new THREE.Vector3();
+    for (let i = 0; i < tp.count; i++) {
+      const seg = Math.floor(i / (radSegs + 1));
+      const u = Math.min(1, seg / segs);
+      curve.getPointAt(u, ctr);
+      const scale = (rStart + (rEnd - rStart) * u) / rStart;
+      tp.setXYZ(
+        i,
+        ctr.x + (tp.getX(i) - ctr.x) * scale,
+        ctr.y + (tp.getY(i) - ctr.y) * scale,
+        ctr.z + (tp.getZ(i) - ctr.z) * scale
+      );
+    }
+    tubeGeo.computeVertexNormals();
+    const mesh = new THREE.Mesh(tubeGeo, mat);
+    mesh.renderOrder = order;
+    group.add(mesh);
+  };
+
+  for (const [side, geo, group] of [
+    [-1, leftRefGeo, leftGroup],
+    [1, rightRefGeo, rightGroup],
+  ] as const) {
+    // 1. Middle Cerebral Artery (MCA) cortical branches emerging from Sylvian fissure
+    const mcaBranches: [number, number, number][][] = [
+      // Prefrontal / Orbitofrontal branch
+      [
+        [0.84, -0.22, 0.34],
+        [0.82, -0.05, 0.54],
+        [0.68, 0.16, 0.72],
+        [0.44, 0.34, 0.84],
+      ],
+      // Precentral (Rolandic) ascending arterial trunk
+      [
+        [0.88, -0.14, 0.16],
+        [0.86, 0.10, 0.14],
+        [0.72, 0.42, 0.06],
+        [0.44, 0.72, -0.02],
+        [0.18, 0.90, -0.08],
+      ],
+      // Central / Postcentral parietal branch
+      [
+        [0.88, -0.10, -0.02],
+        [0.84, 0.18, -0.14],
+        [0.66, 0.52, -0.26],
+        [0.36, 0.76, -0.36],
+      ],
+      // Angular / Posterior Parieto-Occipital branch
+      [
+        [0.84, -0.04, -0.24],
+        [0.78, 0.16, -0.46],
+        [0.58, 0.28, -0.68],
+        [0.34, 0.22, -0.84],
+      ],
+      // Posterior Temporal branch sweeping inferiorly along temporal lobe
+      [
+        [0.88, -0.16, 0.06],
+        [0.86, -0.34, -0.16],
+        [0.74, -0.38, -0.46],
+        [0.54, -0.28, -0.70],
+      ],
+    ];
+    for (const branch of mcaBranches) {
+      addDrapedVessel(geo, group, side, branch, 0.013, 0.005, arteryMat, 18);
+    }
+
+    // 2. Superficial Cerebral Veins (Trolard, Labbé, & Superior Bridging Veins draining to sagittal midline)
+    const veins: [number, number, number][][] = [
+      // Superior Anastomotic Vein of Trolard (Sylvian → superior sagittal midline)
+      [
+        [0.88, -0.12, 0.04],
+        [0.82, 0.22, -0.04],
+        [0.60, 0.58, -0.14],
+        [0.32, 0.84, -0.20],
+        [0.10, 0.95, -0.22],
+      ],
+      // Inferior Anastomotic Vein of Labbé (Sylvian → transverse sinus postero-inferiorly)
+      [
+        [0.86, -0.10, -0.12],
+        [0.84, -0.28, -0.34],
+        [0.68, -0.36, -0.58],
+        [0.44, -0.32, -0.76],
+      ],
+      // Anterior Superior Frontal Bridging Vein
+      [
+        [0.76, 0.18, 0.44],
+        [0.58, 0.50, 0.42],
+        [0.30, 0.76, 0.36],
+        [0.10, 0.90, 0.28],
+      ],
+      // Posterior Parieto-Occipital Bridging Vein
+      [
+        [0.72, 0.24, -0.52],
+        [0.52, 0.52, -0.56],
+        [0.24, 0.72, -0.56],
+        [0.09, 0.80, -0.52],
+      ],
+    ];
+    for (const v of veins) {
+      addDrapedVessel(geo, group, side, v, 0.016, 0.006, veinMat, 18.2);
+    }
+  }
+
+  // 3. Ventral Circle of Willis arterial polygon linking basilar/PCA ↔ ICA ↔ ACA
+  const willisTube = (pts: THREE.Vector3[], r: number) => {
+    const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, r, 8, false), arteryMat);
+    m.renderOrder = 3;
+    baseGroup.add(m);
+  };
+  for (const side of [-1, 1] as const) {
+    // Internal Carotid Artery terminal stub rising laterally to optic chiasm
+    willisTube(
+      [
+        new THREE.Vector3(side * 0.24, -0.84, 0.34),
+        new THREE.Vector3(side * 0.22, -0.64, 0.44),
+        new THREE.Vector3(side * 0.42, -0.54, 0.40), // M1 stem toward Sylvian fissure
+      ],
+      0.020
+    );
+    // Anterior Cerebral Artery (A1) converging medially in front of chiasm
+    willisTube(
+      [
+        new THREE.Vector3(side * 0.22, -0.64, 0.44),
+        new THREE.Vector3(side * 0.09, -0.56, 0.62),
+        new THREE.Vector3(side * 0.05, -0.34, 0.86),
+      ],
+      0.015
+    );
+    // Posterior Communicating Artery (PCom) closing the Circle of Willis back to PCA
+    willisTube(
+      [
+        new THREE.Vector3(side * 0.22, -0.64, 0.44),
+        new THREE.Vector3(side * 0.20, -0.72, 0.16),
+        new THREE.Vector3(side * 0.16, -0.78, -0.10),
+      ],
+      0.013
+    );
+  }
+  // Anterior Communicating Artery (ACom) bridging left & right ACA
+  willisTube(
+    [new THREE.Vector3(-0.09, -0.56, 0.62), new THREE.Vector3(0, -0.55, 0.64), new THREE.Vector3(0.09, -0.56, 0.62)],
+    0.012
+  );
+
+  return { leftGroup, rightGroup, baseGroup, arteryMat, veinMat };
+}
+
+/**
+ * Generates paired Olfactory Bulbs & Tracts (CN I) beneath the orbital frontal lobes
+ * and Trigeminal (CN V) + Facial/Vestibulocochlear (CN VII-VIII) cranial nerve roots on the brainstem.
+ */
+export function createCranialLandmarks(): { root: THREE.Group; material: THREE.MeshPhysicalMaterial } {
+  const material = new THREE.MeshPhysicalMaterial({
+    color: '#ebe0d0',
+    roughness: 0.44,
+    clearcoat: 0.42,
+    sheen: 0.3,
+    sheenColor: new THREE.Color('#fff5ea'),
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+
+  const root = new THREE.Group();
+  root.name = 'CranialLandmarks';
+
+  for (const side of [-1, 1] as const) {
+    // Olfactory Tract (CN I) running along the ventral olfactory sulcus
+    const tractCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.14, -0.74, 1.56), // Olfactory bulb anchor
+      new THREE.Vector3(side * 0.15, -0.72, 1.12),
+      new THREE.Vector3(side * 0.18, -0.64, 0.68), // Olfactory trigone
+    ]);
+    const tract = new THREE.Mesh(new THREE.TubeGeometry(tractCurve, 24, 0.020, 8, false), material);
+    tract.renderOrder = 3;
+    root.add(tract);
+
+    // Olfactory Bulb (flattened ovoid anterior swelling)
+    const bulbGeo = new THREE.SphereGeometry(0.042, 18, 14);
+    bulbGeo.scale(0.85, 0.62, 1.65);
+    const bulb = new THREE.Mesh(bulbGeo, material);
+    bulb.position.set(side * 0.14, -0.74, 1.60);
+    bulb.renderOrder = 3;
+    root.add(bulb);
+
+    // Trigeminal Nerve (CN V) root emerging gently from mid-lateral pons
+    const cn5Curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.33, -1.14, -0.24),
+      new THREE.Vector3(side * 0.42, -1.13, -0.15),
+      new THREE.Vector3(side * 0.48, -1.11, -0.06),
+    ]);
+    const cn5 = new THREE.Mesh(new THREE.TubeGeometry(cn5Curve, 12, 0.021, 8, false), material);
+    cn5.renderOrder = 3;
+    root.add(cn5);
+
+    // Facial & Vestibulocochlear Nerve (CN VII-VIII) roots at cerebellopontine angle
+    const cn78Curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.28, -1.36, -0.34),
+      new THREE.Vector3(side * 0.38, -1.37, -0.29),
+      new THREE.Vector3(side * 0.45, -1.38, -0.24),
+    ]);
+    const cn78 = new THREE.Mesh(new THREE.TubeGeometry(cn78Curve, 12, 0.015, 8, false), material);
+    cn78.renderOrder = 3;
+    root.add(cn78);
+  }
+
   return { root, material };
 }
