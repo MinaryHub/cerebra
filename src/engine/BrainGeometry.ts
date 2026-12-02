@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { corticalFold, noise3D } from './noise';
+import { REGION_MAP } from '../data/neuroscience';
 
 export interface SubcorticalMeshes {
   thalamus: THREE.Group;
@@ -12,12 +13,24 @@ export interface SubcorticalMeshes {
   corpusCallosum: THREE.Mesh;
 }
 
+export interface CorticalPatchEntry {
+  regionId: string;
+  side: -1 | 1;
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+}
+
 /**
  * Generates an anatomically sculpted cerebral hemisphere (side = -1 for Left, +1 for Right)
  * with realistic lobar proportions, Sylvian fissure, central sulcus, temporal lobe bulge,
  * flat medial wall along the longitudinal fissure, and domain-warped cortical gyri/sulci.
  */
 const sat = (v: number) => Math.max(0, Math.min(1, v));
+
+const smoothstep = (edge0: number, edge1: number, x: number): number => {
+  const t = sat((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+};
 
 /** Muted textbook lobe palette: frontal / parietal / temporal / occipital. */
 export const LOBE_COLORS = {
@@ -37,6 +50,7 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 288, heig
   const lobeColors = new Float32Array(count * 3);
   const depths = new Float32Array(count);
   const carves = new Float32Array(count);
+  const sphereCoords = new Float32Array(count * 3);
 
   const v = new THREE.Vector3();
 
@@ -45,6 +59,9 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 288, heig
     const nx = v.x;
     const ny = v.y;
     const nz = v.z;
+    sphereCoords[i * 3] = nx;
+    sphereCoords[i * 3 + 1] = ny;
+    sphereCoords[i * 3 + 2] = nz;
 
     // Medial/lateral parameter relative to this hemisphere
     // lat > 0 is lateral convexity; lat < 0 is medial wall facing midline
@@ -255,7 +272,283 @@ export function createHemisphereGeometry(side: -1 | 1, widthSegments = 288, heig
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.setAttribute('lobeColor', new THREE.BufferAttribute(lobeColors, 3));
+  geo.userData.sphereCoords = sphereCoords;
+  geo.userData.gyriDepth = depths;
   return geo;
+}
+
+/**
+ * Evaluates smooth anatomical territory membership [0, 1] for each cortical region
+ * directly aligned with the sculpted Central Sulcus, Sylvian Fissure, and Parieto-Occipital Sulcus.
+ */
+function corticalRegionMask(
+  regionId: string,
+  nx: number,
+  ny: number,
+  nz: number,
+  side: -1 | 1
+): number {
+  const lat = nx * side;
+  const zCentral = -0.06 + (0.65 - ny) * 0.32;
+  const ySylvian = -0.10 - 0.26 * nz;
+  const zPO = -0.62 + (0.5 - ny) * 0.18;
+
+  switch (regionId) {
+    case 'pfc': {
+      const zIn = smoothstep(0.42, 0.56, nz);
+      const yIn = smoothstep(-0.22, -0.06, ny);
+      const latIn = smoothstep(-0.22, 0.05, lat);
+      return zIn * yIn * latIn;
+    }
+    case 'ofc': {
+      const zIn = smoothstep(0.24, 0.40, nz);
+      const yIn = 1.0 - smoothstep(-0.28, -0.10, ny);
+      const latIn = smoothstep(-0.15, 0.10, lat);
+      return zIn * yIn * latIn;
+    }
+    case 'm1': {
+      const dz = nz - zCentral;
+      const stripFront = 1.0 - smoothstep(0.15, 0.25, dz);
+      const stripBack = smoothstep(-0.01, 0.05, dz);
+      const yLow = smoothstep(0.04, 0.18, ny);
+      const latIn = smoothstep(0.02, 0.16, lat);
+      return stripFront * stripBack * yLow * latIn;
+    }
+    case 's1': {
+      const dz = nz - zCentral;
+      const stripFront = 1.0 - smoothstep(-0.05, 0.01, dz);
+      const stripBack = smoothstep(-0.25, -0.15, dz);
+      const yLow = smoothstep(0.04, 0.18, ny);
+      const latIn = smoothstep(0.02, 0.16, lat);
+      return stripFront * stripBack * yLow * latIn;
+    }
+    case 'ppc': {
+      const front = 1.0 - smoothstep(zCentral - 0.26, zCentral - 0.16, nz);
+      const back = smoothstep(zPO - 0.06, zPO + 0.08, nz);
+      const yLow = smoothstep(0.12, 0.28, ny);
+      const latIn = smoothstep(0.02, 0.16, lat);
+      return front * back * yLow * latIn;
+    }
+    case 'v1': {
+      const zIn = 1.0 - smoothstep(-0.80, -0.66, nz);
+      const yHigh = 1.0 - smoothstep(0.36, 0.54, ny);
+      const yLow = smoothstep(-0.55, -0.36, ny);
+      const latIn = smoothstep(-0.25, 0.02, lat);
+      return zIn * yHigh * yLow * latIn;
+    }
+    case 'a1': {
+      const zFront = 1.0 - smoothstep(0.08, 0.22, nz);
+      const zBack = smoothstep(-0.34, -0.20, nz);
+      const yTop = 1.0 - smoothstep(ySylvian - 0.04, ySylvian + 0.06, ny);
+      const yBot = smoothstep(ySylvian - 0.34, ySylvian - 0.20, ny);
+      const latIn = smoothstep(0.42, 0.58, lat);
+      return zFront * zBack * yTop * yBot * latIn;
+    }
+    case 'broca': {
+      if (side !== -1) return 0;
+      const zFront = 1.0 - smoothstep(0.42, 0.54, nz);
+      const zBack = smoothstep(0.12, 0.24, nz);
+      const yTop = 1.0 - smoothstep(ySylvian + 0.28, ySylvian + 0.42, ny);
+      const yBot = smoothstep(ySylvian - 0.02, ySylvian + 0.08, ny);
+      const latIn = smoothstep(0.44, 0.60, lat);
+      return zFront * zBack * yTop * yBot * latIn;
+    }
+    case 'wernicke': {
+      if (side !== -1) return 0;
+      const zFront = 1.0 - smoothstep(-0.30, -0.18, nz);
+      const zBack = smoothstep(-0.66, -0.52, nz);
+      const yTop = 1.0 - smoothstep(ySylvian + 0.14, ySylvian + 0.28, ny);
+      const yBot = smoothstep(ySylvian - 0.30, ySylvian - 0.16, ny);
+      const latIn = smoothstep(0.42, 0.58, lat);
+      return zFront * zBack * yTop * yBot * latIn;
+    }
+    default:
+      return 0;
+  }
+}
+
+const CORTICAL_REGION_IDS = ['pfc', 'ofc', 'm1', 's1', 'ppc', 'v1', 'a1', 'broca', 'wernicke'] as const;
+
+/**
+ * Builds gyri-conforming, anti-aliased 3D anatomical surface meshes for all 9 cortical regions
+ * directly from the sculpted left & right hemisphere geometries.
+ */
+export function createCorticalTerritoryMeshes(
+  leftHemiGeo: THREE.BufferGeometry,
+  rightHemiGeo: THREE.BufferGeometry
+): {
+  leftGroup: THREE.Group;
+  rightGroup: THREE.Group;
+  patches: CorticalPatchEntry[];
+} {
+  const leftGroup = new THREE.Group();
+  leftGroup.name = 'LeftCorticalTerritories';
+  const rightGroup = new THREE.Group();
+  rightGroup.name = 'RightCorticalTerritories';
+  const patches: CorticalPatchEntry[] = [];
+
+  const hemiPairs: { side: -1 | 1; geo: THREE.BufferGeometry; group: THREE.Group }[] = [
+    { side: -1, geo: leftHemiGeo, group: leftGroup },
+    { side: 1, geo: rightHemiGeo, group: rightGroup },
+  ];
+
+  for (const { side, geo, group } of hemiPairs) {
+    const srcPos = geo.attributes.position as THREE.BufferAttribute;
+    const srcNorm = geo.attributes.normal as THREE.BufferAttribute;
+    const srcIdx = geo.index!;
+    const sphereCoords = geo.userData.sphereCoords as Float32Array;
+    const gyriDepth = geo.userData.gyriDepth as Float32Array;
+    const vertCount = srcPos.count;
+
+    for (const regionId of CORTICAL_REGION_IDS) {
+      const reg = REGION_MAP.get(regionId);
+      if (!reg) continue;
+      if ((regionId === 'broca' || regionId === 'wernicke') && side !== -1) continue;
+
+      const masks = new Float32Array(vertCount);
+      let anyInside = false;
+      for (let i = 0; i < vertCount; i++) {
+        const m = corticalRegionMask(
+          regionId,
+          sphereCoords[i * 3],
+          sphereCoords[i * 3 + 1],
+          sphereCoords[i * 3 + 2],
+          side
+        );
+        masks[i] = m;
+        if (m > 0.04) anyInside = true;
+      }
+      if (!anyInside) continue;
+
+      const newIndices: number[] = [];
+      const oldToNew = new Int32Array(vertCount).fill(-1);
+      const outPos: number[] = [];
+      const outNorm: number[] = [];
+      const outMask: number[] = [];
+      const outGyri: number[] = [];
+
+      const triCount = srcIdx.count / 3;
+      const offsetDist = 0.015;
+
+      for (let t = 0; t < triCount; t++) {
+        const a = srcIdx.getX(t * 3);
+        const b = srcIdx.getX(t * 3 + 1);
+        const c = srcIdx.getX(t * 3 + 2);
+        if (masks[a] < 0.02 && masks[b] < 0.02 && masks[c] < 0.02) continue;
+
+        for (const vi of [a, b, c]) {
+          let ni = oldToNew[vi];
+          if (ni === -1) {
+            ni = outPos.length / 3;
+            oldToNew[vi] = ni;
+            const nx = srcNorm.getX(vi);
+            const ny = srcNorm.getY(vi);
+            const nz = srcNorm.getZ(vi);
+            outPos.push(
+              srcPos.getX(vi) + nx * offsetDist,
+              srcPos.getY(vi) + ny * offsetDist,
+              srcPos.getZ(vi) + nz * offsetDist
+            );
+            outNorm.push(nx, ny, nz);
+            outMask.push(masks[vi]);
+            outGyri.push(gyriDepth[vi]);
+          }
+          newIndices.push(ni);
+        }
+      }
+
+      if (newIndices.length === 0) continue;
+
+      const patchGeo = new THREE.BufferGeometry();
+      patchGeo.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+      patchGeo.setAttribute('normal', new THREE.Float32BufferAttribute(outNorm, 3));
+      patchGeo.setAttribute('aMask', new THREE.Float32BufferAttribute(outMask, 1));
+      patchGeo.setAttribute('aGyri', new THREE.Float32BufferAttribute(outGyri, 1));
+      patchGeo.setIndex(newIndices);
+
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(reg.color) },
+          uFillOpacity: { value: 0.0 },
+          uBorderOpacity: { value: 0.0 },
+          uGlow: { value: 0.0 },
+          uPulse: { value: 0.0 },
+        },
+        vertexShader: `
+          attribute float aMask;
+          attribute float aGyri;
+          varying float vMask;
+          varying float vGyri;
+          varying vec3 vNormal;
+          varying vec3 vViewPos;
+          void main() {
+            vMask = aMask;
+            vGyri = aGyri;
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vViewPos = -mvPos.xyz;
+            vNormal = normalize(normalMatrix * normal);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uFillOpacity;
+          uniform float uBorderOpacity;
+          uniform float uGlow;
+          uniform float uPulse;
+          varying float vMask;
+          varying float vGyri;
+          varying vec3 vNormal;
+          varying vec3 vViewPos;
+          void main() {
+            float inside = smoothstep(0.30, 0.44, vMask);
+            if (inside < 0.005) discard;
+
+            float borderBand = smoothstep(0.28, 0.39, vMask) * (1.0 - smoothstep(0.41, 0.56, vMask));
+
+            vec3 N = normalize(vNormal);
+            vec3 V = normalize(vViewPos);
+            vec3 L = normalize(vec3(0.55, 0.72, 0.62));
+            float ndotl = max(dot(N, L), 0.0);
+            float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.1);
+
+            float gyriShade = 0.42 + 0.58 * vGyri;
+            float lighting = (0.48 + 0.52 * ndotl) * gyriShade;
+
+            vec3 fillCol = uColor * (lighting + uGlow * 0.60 + uPulse * 0.22);
+            vec3 rimCol = mix(uColor, vec3(1.0, 0.98, 0.92), 0.52);
+
+            vec3 finalCol = mix(fillCol, rimCol, clamp(borderBand * 0.85 + fresnel * 0.42, 0.0, 1.0));
+            float alpha = inside * uFillOpacity * (0.68 + 0.48 * fresnel + 0.32 * vGyri)
+                        + borderBand * uBorderOpacity;
+
+            gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.92));
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        side: THREE.FrontSide,
+      });
+
+      const mesh = new THREE.Mesh(patchGeo, mat);
+      mesh.userData.regionId = regionId;
+      mesh.userData.isCorticalPatch = true;
+      mesh.renderOrder = 20;
+      group.add(mesh);
+
+      patches.push({
+        regionId,
+        side,
+        mesh,
+        material: mat,
+      });
+    }
+  }
+
+  return { leftGroup, rightGroup, patches };
 }
 
 /**
@@ -617,108 +910,190 @@ export function createSubcorticalStructures(): {
   corpusCallosum.name = 'CorpusCallosum';
   root.add(corpusCallosum);
 
-  // 2. Thalamus (paired ovoid central hubs)
+  // 2. Thalamus (paired sculpted egg-shaped lobes with pulvinar fullness + interthalamic adhesion)
   const thalamus = new THREE.Group();
-  const thalGeo = new THREE.SphereGeometry(0.19, 32, 24);
-  thalGeo.scale(0.82, 0.78, 1.38);
   for (const side of [-1, 1] as const) {
-    const m = new THREE.Mesh(thalGeo, makeOrgMat('#7dd3fc', 0.34));
+    const tGeo = new THREE.SphereGeometry(1, 32, 24);
+    const tPos = tGeo.attributes.position as THREE.BufferAttribute;
+    const tv = new THREE.Vector3();
+    for (let i = 0; i < tPos.count; i++) {
+      tv.fromBufferAttribute(tPos, i);
+      const postFull = 1.0 - tv.z * 0.22;
+      let x = tv.x * 0.175 * postFull;
+      const y = tv.y * 0.165 * postFull;
+      const z = tv.z * 0.29;
+      if (tv.x * side < 0) x *= 0.72;
+      tPos.setXYZ(i, x, y, z);
+    }
+    tGeo.computeVertexNormals();
+    const m = new THREE.Mesh(tGeo, makeOrgMat('#7dd3fc', 0.40));
     m.position.set(side * 0.25, 0.02, -0.15);
-    m.rotation.y = side * -0.12;
+    m.rotation.y = side * -0.14;
     register('thalamus', m);
     thalamus.add(m);
   }
+  const adhesionGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.28, 16);
+  adhesionGeo.rotateZ(Math.PI / 2);
+  const adhesion = new THREE.Mesh(adhesionGeo, makeOrgMat('#7dd3fc', 0.36));
+  adhesion.position.set(0, 0.02, -0.10);
+  register('thalamus', adhesion);
+  thalamus.add(adhesion);
   root.add(thalamus);
 
-  // 3. Hippocampus + Fornix (paired seahorse-like curved C-arcs!)
+  // 3. Hippocampus + Fornix (seahorse-curved body with pes hippocampi digitations + arching fornix)
   const hippocampus = new THREE.Group();
   for (const side of [-1, 1] as const) {
     const hipCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.56, -0.49, 0.06),
-      new THREE.Vector3(side * 0.58, -0.44, -0.34),
-      new THREE.Vector3(side * 0.46, -0.16, -0.64),
-      new THREE.Vector3(side * 0.24, 0.22, -0.46),
-      new THREE.Vector3(side * 0.11, 0.28, 0.04),
-      new THREE.Vector3(side * 0.12, -0.14, 0.26),
+      new THREE.Vector3(side * 0.56, -0.49, 0.07),
+      new THREE.Vector3(side * 0.60, -0.44, -0.34),
+      new THREE.Vector3(side * 0.47, -0.15, -0.66),
+      new THREE.Vector3(side * 0.24, 0.23, -0.46),
+      new THREE.Vector3(side * 0.11, 0.29, 0.04),
+      new THREE.Vector3(side * 0.11, -0.16, 0.26),
     ]);
-    const hipGeo = new THREE.TubeGeometry(hipCurve, 44, 0.064, 14, false);
+    const hipGeo = new THREE.TubeGeometry(hipCurve, 56, 0.072, 16, false);
     const p = hipGeo.attributes.position as THREE.BufferAttribute;
     const center = new THREE.Vector3();
     for (let i = 0; i < p.count; i++) {
-      const segIdx = Math.floor(i / 15);
-      const u = segIdx / 44;
+      const segIdx = Math.floor(i / 17);
+      const u = segIdx / 56;
       hipCurve.getPointAt(Math.min(1, u), center);
-      const scale = u < 0.45 ? 1.22 : 0.58 + 0.42 * (1 - (u - 0.45) / 0.55);
-      const vx = center.x + (p.getX(i) - center.x) * scale;
-      const vy = center.y + (p.getY(i) - center.y) * scale;
-      const vz = center.z + (p.getZ(i) - center.z) * scale;
-      p.setXYZ(i, vx, vy, vz);
+      const pesLobule = u < 0.22 ? 1.0 + 0.18 * Math.sin(u * 42.0) : 1.0;
+      const scale = (u < 0.44 ? 1.32 : 0.52 + 0.48 * (1 - (u - 0.44) / 0.56)) * pesLobule;
+      p.setXYZ(
+        i,
+        center.x + (p.getX(i) - center.x) * scale,
+        center.y + (p.getY(i) - center.y) * scale,
+        center.z + (p.getZ(i) - center.z) * scale
+      );
     }
     hipGeo.computeVertexNormals();
-    const m = new THREE.Mesh(hipGeo, makeOrgMat('#34d399', 0.36));
+    const m = new THREE.Mesh(hipGeo, makeOrgMat('#34d399', 0.44));
     register('hippocampus', m);
     hippocampus.add(m);
   }
   root.add(hippocampus);
 
-  // 4. Amygdala (paired almond-shaped nuclei right in front of hippocampus)
+  // 4. Amygdala (almond-sculpted nuclei + Stria Terminalis loop arching over thalamus)
   const amygdala = new THREE.Group();
-  const amygGeo = new THREE.SphereGeometry(0.12, 24, 20);
-  amygGeo.scale(0.92, 0.86, 1.15);
+  const amygGeo = new THREE.SphereGeometry(0.135, 28, 22);
+  const aPos = amygGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < aPos.count; i++) {
+    const ax = aPos.getX(i);
+    const ay = aPos.getY(i);
+    const az = aPos.getZ(i);
+    const taper = 1.0 - Math.max(0, az / 0.135) * 0.28;
+    aPos.setXYZ(i, ax * 0.88 * taper, ay * 0.84 * taper, az * 1.24);
+  }
+  amygGeo.computeVertexNormals();
   for (const side of [-1, 1] as const) {
-    const m = new THREE.Mesh(amygGeo, makeOrgMat('#f97316', 0.38));
+    const m = new THREE.Mesh(amygGeo, makeOrgMat('#f97316', 0.46));
     m.position.set(side * 0.54, -0.48, 0.22);
     register('amygdala', m);
     amygdala.add(m);
+
+    const striaCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.54, -0.46, 0.18),
+      new THREE.Vector3(side * 0.52, -0.18, -0.48),
+      new THREE.Vector3(side * 0.30, 0.18, -0.24),
+      new THREE.Vector3(side * 0.12, -0.10, 0.20),
+    ]);
+    const striaGeo = new THREE.TubeGeometry(striaCurve, 32, 0.022, 8, false);
+    const striaMesh = new THREE.Mesh(striaGeo, makeOrgMat('#f97316', 0.32));
+    register('amygdala', striaMesh);
+    amygdala.add(striaMesh);
   }
   root.add(amygdala);
 
-  // 5. Nucleus Accumbens (paired ventral striatal reward pearls)
+  // 5. Nucleus Accumbens (paired curved ventral striatal reward shells)
   const nac = new THREE.Group();
-  const nacGeo = new THREE.SphereGeometry(0.11, 24, 20);
-  nacGeo.scale(0.95, 0.85, 1.22);
   for (const side of [-1, 1] as const) {
-    const m = new THREE.Mesh(nacGeo, makeOrgMat('#facc15', 0.38));
-    m.position.set(side * 0.24, -0.22, 0.68);
+    const nacCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.14, -0.26, 0.52),
+      new THREE.Vector3(side * 0.26, -0.20, 0.72),
+      new THREE.Vector3(side * 0.34, -0.06, 0.78),
+    ]);
+    const nacGeo = new THREE.TubeGeometry(nacCurve, 24, 0.095, 14, false);
+    const m = new THREE.Mesh(nacGeo, makeOrgMat('#facc15', 0.44));
     register('nac', m);
     nac.add(m);
   }
   root.add(nac);
 
-  // 6. Hypothalamus (midline autonomic hub beneath thalamus)
+  // 6. Hypothalamus (diencephalic floor + infundibular pituitary stalk & pituitary gland)
   const hypothalamus = new THREE.Group();
-  const hypoGeo = new THREE.SphereGeometry(0.115, 24, 20);
-  hypoGeo.scale(1.05, 0.85, 1.0);
-  const hypoMesh = new THREE.Mesh(hypoGeo, makeOrgMat('#f43f5e', 0.38));
-  hypoMesh.position.set(0, -0.45, 0.16);
+  const hypoGeo = new THREE.SphereGeometry(0.14, 24, 20);
+  hypoGeo.scale(1.12, 0.78, 1.05);
+  const hypoMesh = new THREE.Mesh(hypoGeo, makeOrgMat('#f43f5e', 0.44));
+  hypoMesh.position.set(0, -0.42, 0.18);
   register('hypothalamus', hypoMesh);
   hypothalamus.add(hypoMesh);
+
+  const stalkGeo = new THREE.CylinderGeometry(0.038, 0.022, 0.22, 14);
+  const stalkMesh = new THREE.Mesh(stalkGeo, makeOrgMat('#f43f5e', 0.40));
+  stalkMesh.position.set(0, -0.56, 0.23);
+  stalkMesh.rotation.x = 0.28;
+  register('hypothalamus', stalkMesh);
+  hypothalamus.add(stalkMesh);
+
+  const pitGeo = new THREE.SphereGeometry(0.068, 18, 14);
+  pitGeo.scale(1.18, 0.85, 0.95);
+  const pitMesh = new THREE.Mesh(pitGeo, makeOrgMat('#f43f5e', 0.44));
+  pitMesh.position.set(0, -0.67, 0.27);
+  register('hypothalamus', pitMesh);
+  hypothalamus.add(pitMesh);
   root.add(hypothalamus);
 
-  // 7. Anterior Cingulate Cortex ribbons (curving right above corpus callosum)
+  // 7. Anterior Cingulate Cortex (flattened medial cingulate gyrus ribbon hugging corpus callosum)
   const acc = new THREE.Group();
   for (const side of [-1, 1] as const) {
     const accCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.15, -0.04, 0.90),
-      new THREE.Vector3(side * 0.15, 0.34, 1.00),
-      new THREE.Vector3(side * 0.15, 0.60, 0.54),
-      new THREE.Vector3(side * 0.15, 0.62, -0.02),
+      new THREE.Vector3(side * 0.14, -0.06, 0.90),
+      new THREE.Vector3(side * 0.14, 0.32, 1.04),
+      new THREE.Vector3(side * 0.14, 0.62, 0.56),
+      new THREE.Vector3(side * 0.14, 0.64, -0.04),
     ]);
-    const accGeo = new THREE.TubeGeometry(accCurve, 32, 0.056, 12, false);
-    const m = new THREE.Mesh(accGeo, makeOrgMat('#fb7185', 0.28));
+    const accGeo = new THREE.TubeGeometry(accCurve, 40, 0.078, 14, false);
+    const pos = accGeo.attributes.position as THREE.BufferAttribute;
+    const ctr = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      const seg = Math.floor(i / 15);
+      accCurve.getPointAt(Math.min(1, seg / 40), ctr);
+      pos.setXYZ(
+        i,
+        ctr.x + (pos.getX(i) - ctr.x) * 0.55,
+        ctr.y + (pos.getY(i) - ctr.y) * 1.25,
+        ctr.z + (pos.getZ(i) - ctr.z) * 1.15
+      );
+    }
+    accGeo.computeVertexNormals();
+    const m = new THREE.Mesh(accGeo, makeOrgMat('#fb7185', 0.34));
     register('acc', m);
     acc.add(m);
   }
   root.add(acc);
 
-  // 8. Insula (paired deep lobes tucked inside Sylvian fissure)
+  // 8. Insula (sculpted fan-shaped triangular cortical islands with radiating insular gyri)
   const insula = new THREE.Group();
-  const insGeo = new THREE.SphereGeometry(0.20, 24, 20);
-  insGeo.scale(0.42, 0.82, 1.32);
   for (const side of [-1, 1] as const) {
-    const m = new THREE.Mesh(insGeo, makeOrgMat('#38bdf8', 0.24));
+    const insGeo = new THREE.SphereGeometry(1, 36, 28);
+    const iPos = insGeo.attributes.position as THREE.BufferAttribute;
+    const iv = new THREE.Vector3();
+    for (let i = 0; i < iPos.count; i++) {
+      iv.fromBufferAttribute(iPos, i);
+      const fan = 1.0 + iv.y * 0.32;
+      let x = iv.x * 0.095;
+      const y = iv.y * 0.24;
+      const z = iv.z * 0.34 * fan;
+      const angle = Math.atan2(y + 0.22, z - 0.05);
+      const gyri = Math.sin(angle * 11.0) * 0.018 * (iv.x * side > 0 ? 1 : 0.3);
+      x += side * gyri;
+      iPos.setXYZ(i, x, y, z);
+    }
+    insGeo.computeVertexNormals();
+    const m = new THREE.Mesh(insGeo, makeOrgMat('#38bdf8', 0.30));
     m.position.set(side * 0.94, -0.04, 0.24);
-    m.rotation.z = side * 0.16;
+    m.rotation.z = side * 0.14;
     register('insula', m);
     insula.add(m);
   }
