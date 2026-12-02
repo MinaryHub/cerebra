@@ -18,6 +18,10 @@ export interface CorticalPatchEntry {
   side: -1 | 1;
   mesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
+  volumeBackMesh: THREE.Mesh;
+  volumeFrontMesh: THREE.Mesh;
+  volumeBackMat: THREE.ShaderMaterial;
+  volumeFrontMat: THREE.ShaderMaterial;
 }
 
 /**
@@ -369,13 +373,368 @@ function corticalRegionMask(
 
 const CORTICAL_REGION_IDS = ['pfc', 'ofc', 'm1', 's1', 'ppc', 'v1', 'a1', 'broca', 'wernicke'] as const;
 
+/** Anatomical inward parenchymal wedge depth (fraction toward hemisphere white-matter core). */
+const CORTICAL_VOLUME_DEPTH: Record<string, number> = {
+  pfc: 0.42,
+  ofc: 0.36,
+  m1: 0.28,
+  s1: 0.28,
+  ppc: 0.36,
+  v1: 0.44,
+  a1: 0.34,
+  broca: 0.32,
+  wernicke: 0.32,
+};
+
 /**
- * Builds gyri-conforming, anti-aliased 3D anatomical surface meshes for all 9 cortical regions
- * directly from the sculpted left & right hemisphere geometries.
+ * Constructs a watertight, closed 3D volumetric solid slab for a cortical region:
+ *   - Outer gyri-inset cap (faceType = 0, depthT = 0)
+ *   - Smooth cross-section cut side walls slicing inward to white matter (faceType = 1, depthT = 0→1)
+ *   - Inner subcortical floor boundary (faceType = 2, depthT = 1)
+ */
+function buildCorticalVolumeGeometry(
+  volSrcGeo: THREE.BufferGeometry,
+  regionId: string,
+  side: -1 | 1,
+  canon: Int32Array
+): THREE.BufferGeometry | null {
+  const srcPos = volSrcGeo.attributes.position as THREE.BufferAttribute;
+  const srcNorm = volSrcGeo.attributes.normal as THREE.BufferAttribute;
+  const srcIdx = volSrcGeo.index!;
+  const sphereCoords = volSrcGeo.userData.sphereCoords as Float32Array;
+  const gyriDepth = volSrcGeo.userData.gyriDepth as Float32Array;
+  const vertCount = srcPos.count;
+
+  const masks = new Float32Array(vertCount);
+  for (let i = 0; i < vertCount; i++) {
+    masks[i] = corticalRegionMask(
+      regionId,
+      sphereCoords[i * 3],
+      sphereCoords[i * 3 + 1],
+      sphereCoords[i * 3 + 2],
+      side
+    );
+  }
+
+  const MASK_CUT = 0.36;
+  const triCount = srcIdx.count / 3;
+  const selTris: [number, number, number][] = [];
+  const edgeSet = new Set<string>();
+  const usedCanons = new Set<number>();
+
+  for (let t = 0; t < triCount; t++) {
+    const a = srcIdx.getX(t * 3);
+    const b = srcIdx.getX(t * 3 + 1);
+    const c = srcIdx.getX(t * 3 + 2);
+    if ((masks[a] + masks[b] + masks[c]) / 3 < MASK_CUT) continue;
+    const ca = canon[a];
+    const cb = canon[b];
+    const cc = canon[c];
+    if (ca === cb || cb === cc || cc === ca) continue;
+    selTris.push([ca, cb, cc]);
+    edgeSet.add(`${ca}_${cb}`);
+    edgeSet.add(`${cb}_${cc}`);
+    edgeSet.add(`${cc}_${ca}`);
+    usedCanons.add(ca);
+    usedCanons.add(cb);
+    usedCanons.add(cc);
+  }
+
+  if (selTris.length === 0) return null;
+
+  const depthRatio = CORTICAL_VOLUME_DEPTH[regionId] ?? 0.34;
+  const coreX = side * 0.44;
+  const coreY = 0.02;
+  const coreZ = 0.02;
+  const insetDist = 0.018;
+
+  // Precompute outer-inset and inner-floor positions per canonical vertex
+  const outCoords = new Map<number, [number, number, number]>();
+  const inCoords = new Map<number, [number, number, number]>();
+  const surfNorms = new Map<number, [number, number, number]>();
+
+  for (const cv of usedCanons) {
+    const nx = srcNorm.getX(cv);
+    const ny = srcNorm.getY(cv);
+    const nz = srcNorm.getZ(cv);
+    const ox = srcPos.getX(cv) - nx * insetDist;
+    const oy = srcPos.getY(cv) - ny * insetDist;
+    const oz = srcPos.getZ(cv) - nz * insetDist;
+    outCoords.set(cv, [ox, oy, oz]);
+    surfNorms.set(cv, [nx, ny, nz]);
+
+    let ix = ox + (coreX - ox) * depthRatio;
+    const iy = oy + (coreY - oy) * depthRatio;
+    const iz = oz + (coreZ - oz) * depthRatio;
+    // Keep inner subcortical floor cleanly inside its own hemisphere (never cross midline)
+    if (side === 1) ix = Math.max(0.08, ix);
+    else ix = Math.min(-0.08, ix);
+    inCoords.set(cv, [ix, iy, iz]);
+  }
+
+  // Identify true anatomical perimeter edges before building faces so we can smooth boundary staircase corners
+  const boundaryEdges: [number, number][] = [];
+  const boundaryNeighbors = new Map<number, Set<number>>();
+  for (const [ca, cb, cc] of selTris) {
+    const triEdges: [number, number][] = [
+      [ca, cb],
+      [cb, cc],
+      [cc, ca],
+    ];
+    for (const [u, v] of triEdges) {
+      if (!edgeSet.has(`${v}_${u}`)) {
+        boundaryEdges.push([u, v]);
+        if (!boundaryNeighbors.has(u)) boundaryNeighbors.set(u, new Set());
+        if (!boundaryNeighbors.has(v)) boundaryNeighbors.set(v, new Set());
+        boundaryNeighbors.get(u)!.add(v);
+        boundaryNeighbors.get(v)!.add(u);
+      }
+    }
+  }
+
+  // 2 passes of gentle 1D Laplacian smoothing along the perimeter loop removes grid stair-stepping on cut walls
+  for (let pass = 0; pass < 2; pass++) {
+    const nextOut = new Map<number, [number, number, number]>();
+    const nextIn = new Map<number, [number, number, number]>();
+    for (const [vid, nbs] of boundaryNeighbors.entries()) {
+      if (nbs.size < 2) continue;
+      let ox = 0, oy = 0, oz = 0;
+      let ix = 0, iy = 0, iz = 0;
+      for (const nb of nbs) {
+        const po = outCoords.get(nb)!;
+        const pi = inCoords.get(nb)!;
+        ox += po[0]; oy += po[1]; oz += po[2];
+        ix += pi[0]; iy += pi[1]; iz += pi[2];
+      }
+      const inv = 1 / nbs.size;
+      const co = outCoords.get(vid)!;
+      const ci = inCoords.get(vid)!;
+      const w = 0.42;
+      nextOut.set(vid, [
+        co[0] + (ox * inv - co[0]) * w,
+        co[1] + (oy * inv - co[1]) * w,
+        co[2] + (oz * inv - co[2]) * w,
+      ]);
+      nextIn.set(vid, [
+        ci[0] + (ix * inv - ci[0]) * w,
+        ci[1] + (iy * inv - ci[1]) * w,
+        ci[2] + (iz * inv - ci[2]) * w,
+      ]);
+    }
+    for (const [vid, p] of nextOut) outCoords.set(vid, p);
+    for (const [vid, p] of nextIn) inCoords.set(vid, p);
+  }
+
+  const outPos: number[] = [];
+  const outNorm: number[] = [];
+  const outFaceType: number[] = [];
+  const outDepthT: number[] = [];
+  const outGyri: number[] = [];
+  const indices: number[] = [];
+
+  const pushVert = (
+    p: [number, number, number],
+    n: [number, number, number],
+    faceType: number,
+    depthT: number,
+    gyri: number
+  ): number => {
+    const idx = outPos.length / 3;
+    outPos.push(p[0], p[1], p[2]);
+    outNorm.push(n[0], n[1], n[2]);
+    outFaceType.push(faceType);
+    outDepthT.push(depthT);
+    outGyri.push(gyri);
+    return idx;
+  };
+
+  // 1. Outer gyri-inset cap (faceType = 0, depthT = 0)
+  const topMap = new Map<number, number>();
+  for (const cv of usedCanons) {
+    topMap.set(cv, pushVert(outCoords.get(cv)!, surfNorms.get(cv)!, 0.0, 0.0, gyriDepth[cv]));
+  }
+  for (const [ca, cb, cc] of selTris) {
+    indices.push(topMap.get(ca)!, topMap.get(cb)!, topMap.get(cc)!);
+  }
+
+  // 2. Inner white-matter floor cap (faceType = 2, depthT = 1, reversed winding)
+  const botMap = new Map<number, number>();
+  for (const cv of usedCanons) {
+    const sn = surfNorms.get(cv)!;
+    botMap.set(cv, pushVert(inCoords.get(cv)!, [-sn[0], -sn[1], -sn[2]], 2.0, 1.0, 0.55));
+  }
+  for (const [ca, cb, cc] of selTris) {
+    indices.push(botMap.get(cc)!, botMap.get(cb)!, botMap.get(ca)!);
+  }
+
+  // 3. Accumulate smooth outward normals along curved perimeter walls
+  const wallNormAcc = new Map<number, [number, number, number]>();
+  for (const [u, v] of boundaryEdges) {
+    const tu = outCoords.get(u)!;
+    const bu = inCoords.get(u)!;
+    const tv = outCoords.get(v)!;
+    // D = bu - tu (inward), E = tv - tu (along edge) => D × E points strictly outward
+    const dx = bu[0] - tu[0];
+    const dy = bu[1] - tu[1];
+    const dz = bu[2] - tu[2];
+    const ex = tv[0] - tu[0];
+    const ey = tv[1] - tu[1];
+    const ez = tv[2] - tu[2];
+    let wx = dy * ez - dz * ey;
+    let wy = dz * ex - dx * ez;
+    let wz = dx * ey - dy * ex;
+    const len = Math.hypot(wx, wy, wz);
+    if (len > 1e-6) {
+      wx /= len;
+      wy /= len;
+      wz /= len;
+      for (const vid of [u, v]) {
+        const acc = wallNormAcc.get(vid);
+        if (acc) {
+          acc[0] += wx;
+          acc[1] += wy;
+          acc[2] += wz;
+        } else {
+          wallNormAcc.set(vid, [wx, wy, wz]);
+        }
+      }
+    }
+  }
+
+  const getWallNorm = (vid: number): [number, number, number] => {
+    const acc = wallNormAcc.get(vid);
+    if (!acc) return [0, 1, 0];
+    const l = Math.hypot(acc[0], acc[1], acc[2]) || 1;
+    return [acc[0] / l, acc[1] / l, acc[2] / l];
+  };
+
+  for (const [u, v] of boundaryEdges) {
+    const nu = getWallNorm(u);
+    const nv = getWallNorm(v);
+    const vTopU = pushVert(outCoords.get(u)!, nu, 1.0, 0.0, gyriDepth[u]);
+    const vBotU = pushVert(inCoords.get(u)!, nu, 1.0, 1.0, 0.5);
+    const vBotV = pushVert(inCoords.get(v)!, nv, 1.0, 1.0, 0.5);
+    const vTopV = pushVert(outCoords.get(v)!, nv, 1.0, 0.0, gyriDepth[v]);
+    // Outward-facing wall quad
+    indices.push(vTopU, vBotU, vTopV);
+    indices.push(vTopV, vBotU, vBotV);
+  }
+
+  const volGeo = new THREE.BufferGeometry();
+  volGeo.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+  volGeo.setAttribute('normal', new THREE.Float32BufferAttribute(outNorm, 3));
+  volGeo.setAttribute('aFaceType', new THREE.Float32BufferAttribute(outFaceType, 1));
+  volGeo.setAttribute('aDepthT', new THREE.Float32BufferAttribute(outDepthT, 1));
+  volGeo.setAttribute('aGyri', new THREE.Float32BufferAttribute(outGyri, 1));
+  volGeo.setIndex(indices);
+  return volGeo;
+}
+
+/** Creates a NaN-safe volumetric cortical slab ShaderMaterial for back- or front-face pass. */
+function createCorticalVolumeMaterial(colorHex: string, isFrontPass: boolean): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uVolumeOpacity: { value: 0.0 },
+      uGlow: { value: 0.0 },
+      uPulse: { value: 0.0 },
+      uIsFrontPass: { value: isFrontPass ? 1.0 : 0.0 },
+    },
+    vertexShader: `
+      attribute float aFaceType;
+      attribute float aDepthT;
+      attribute float aGyri;
+      varying float vFaceType;
+      varying float vDepthT;
+      varying float vGyri;
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+      void main() {
+        vFaceType = aFaceType;
+        vDepthT = aDepthT;
+        vGyri = aGyri;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        vNormal = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uVolumeOpacity;
+      uniform float uGlow;
+      uniform float uPulse;
+      uniform float uIsFrontPass;
+      varying float vFaceType;
+      varying float vDepthT;
+      varying float vGyri;
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+      void main() {
+        if (uVolumeOpacity < 0.003) discard;
+
+        vec3 N = vNormal / max(length(vNormal), 1e-5);
+        if (!gl_FrontFacing) N = -N;
+        vec3 V = vViewPos / max(length(vViewPos), 1e-5);
+
+        vec3 L1 = normalize(vec3(0.55, 0.72, 0.62));
+        vec3 L2 = normalize(vec3(-0.62, -0.35, -0.58));
+        float ndotl = max(dot(N, L1), 0.0) * 0.78 + max(dot(N, L2), 0.0) * 0.34;
+        float fresnel = pow(max(1.0 - clamp(dot(N, V), 0.0, 1.0), 1e-4), 1.9);
+
+        float isWall = step(0.5, vFaceType) * (1.0 - step(1.5, vFaceType));
+        float isFloor = step(1.5, vFaceType);
+        float isCap = 1.0 - isWall - isFloor;
+
+        // Cortical gray-matter band (near surface) -> translucent white-matter depth gradient
+        float grayBand = 1.0 - smoothstep(0.18, 0.48, vDepthT);
+        float outerEdgeRim = 1.0 - smoothstep(0.0, 0.11, vDepthT);
+        float innerEdgeRim = smoothstep(0.87, 1.0, vDepthT);
+        // Subtle anatomical depth contours along cut walls so thickness is unmistakably legible
+        float d1 = (vDepthT - 0.32) / 0.032;
+        float d2 = (vDepthT - 0.66) / 0.032;
+        float strata1 = exp(-(d1 * d1));
+        float strata2 = exp(-(d2 * d2));
+        float strata = (strata1 * 0.55 + strata2 * 0.35);
+
+        vec3 warmHighlight = mix(uColor, vec3(1.0, 0.97, 0.90), 0.48);
+        vec3 deepCoreCol = mix(uColor * 0.62, uColor, 0.45 + 0.55 * grayBand);
+
+        // Per-face volumetric coloring & alpha
+        vec3 wallCol = mix(deepCoreCol, warmHighlight, clamp(outerEdgeRim * 0.62 + innerEdgeRim * 0.48 + strata * 0.35 + fresnel * 0.25, 0.0, 1.0));
+        wallCol *= (0.56 + 0.54 * ndotl + uGlow * 0.48 + uPulse * 0.16);
+        float wallAlpha = uVolumeOpacity * (0.56 + 0.26 * grayBand + 0.26 * fresnel + 0.28 * outerEdgeRim + 0.22 * innerEdgeRim + 0.14 * strata);
+
+        vec3 floorCol = mix(uColor * 0.58, warmHighlight, 0.24 + 0.36 * fresnel) * (0.52 + 0.48 * ndotl + uGlow * 0.42);
+        float floorAlpha = uVolumeOpacity * (0.34 + 0.30 * fresnel);
+
+        float gyriShade = 0.48 + 0.52 * vGyri;
+        vec3 capCol = mix(uColor, warmHighlight, fresnel * 0.38) * ((0.50 + 0.50 * ndotl) * gyriShade + uGlow * 0.40 + uPulse * 0.14);
+        float capAlpha = uVolumeOpacity * (0.14 + 0.28 * fresnel);
+
+        vec3 finalCol = wallCol * isWall + floorCol * isFloor + capCol * isCap;
+        float finalAlpha = wallAlpha * isWall + floorAlpha * isFloor + capAlpha * isCap;
+
+        // Back-face interior pass is slightly softer so front cut walls clearly read in front
+        float passWeight = mix(0.76, 1.0, uIsFrontPass);
+        gl_FragColor = vec4(finalCol, clamp(finalAlpha * passWeight, 0.0, 0.86));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: isFrontPass ? THREE.FrontSide : THREE.BackSide,
+  });
+}
+
+/**
+ * Builds gyri-conforming outer surface patches AND closed 3D volumetric anatomical slabs
+ * for all 9 cortical regions directly from the sculpted left & right hemisphere geometries.
  */
 export function createCorticalTerritoryMeshes(
   leftHemiGeo: THREE.BufferGeometry,
-  rightHemiGeo: THREE.BufferGeometry
+  rightHemiGeo: THREE.BufferGeometry,
+  leftVolSrcGeo: THREE.BufferGeometry,
+  rightVolSrcGeo: THREE.BufferGeometry
 ): {
   leftGroup: THREE.Group;
   rightGroup: THREE.Group;
@@ -387,12 +746,21 @@ export function createCorticalTerritoryMeshes(
   rightGroup.name = 'RightCorticalTerritories';
   const patches: CorticalPatchEntry[] = [];
 
-  const hemiPairs: { side: -1 | 1; geo: THREE.BufferGeometry; group: THREE.Group }[] = [
-    { side: -1, geo: leftHemiGeo, group: leftGroup },
-    { side: 1, geo: rightHemiGeo, group: rightGroup },
+  const leftCanon = weldMap(leftVolSrcGeo);
+  const rightCanon = weldMap(rightVolSrcGeo);
+
+  const hemiPairs: {
+    side: -1 | 1;
+    geo: THREE.BufferGeometry;
+    volSrcGeo: THREE.BufferGeometry;
+    canon: Int32Array;
+    group: THREE.Group;
+  }[] = [
+    { side: -1, geo: leftHemiGeo, volSrcGeo: leftVolSrcGeo, canon: leftCanon, group: leftGroup },
+    { side: 1, geo: rightHemiGeo, volSrcGeo: rightVolSrcGeo, canon: rightCanon, group: rightGroup },
   ];
 
-  for (const { side, geo, group } of hemiPairs) {
+  for (const { side, geo, volSrcGeo, canon, group } of hemiPairs) {
     const srcPos = geo.attributes.position as THREE.BufferAttribute;
     const srcNorm = geo.attributes.normal as THREE.BufferAttribute;
     const srcIdx = geo.index!;
@@ -539,11 +907,30 @@ export function createCorticalTerritoryMeshes(
       mesh.renderOrder = 20;
       group.add(mesh);
 
+      // Build watertight 3D volumetric solid slab (back interior + front cross-section walls)
+      const volGeo = buildCorticalVolumeGeometry(volSrcGeo, regionId, side, canon) ?? patchGeo;
+      const volumeBackMat = createCorticalVolumeMaterial(reg.color, false);
+      const volumeFrontMat = createCorticalVolumeMaterial(reg.color, true);
+
+      const volumeBackMesh = new THREE.Mesh(volGeo, volumeBackMat);
+      volumeBackMesh.userData.regionId = regionId;
+      volumeBackMesh.renderOrder = 11.5;
+      group.add(volumeBackMesh);
+
+      const volumeFrontMesh = new THREE.Mesh(volGeo, volumeFrontMat);
+      volumeFrontMesh.userData.regionId = regionId;
+      volumeFrontMesh.renderOrder = 14.2;
+      group.add(volumeFrontMesh);
+
       patches.push({
         regionId,
         side,
         mesh,
         material: mat,
+        volumeBackMesh,
+        volumeFrontMesh,
+        volumeBackMat,
+        volumeFrontMat,
       });
     }
   }
