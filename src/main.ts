@@ -308,12 +308,24 @@ class CerebraApp {
     }
   }
 
+  private atlasMap = false;
+
   private setLobes(on: boolean): void {
     this.lobes = on;
     const btn = document.getElementById('btn-lobes')!;
     btn.setAttribute('aria-pressed', String(on));
     btn.classList.toggle('active', on);
     this.scene.setLobeColors(on);
+  }
+
+  private setAtlasMap(on: boolean): void {
+    this.atlasMap = on;
+    const btn = document.getElementById('btn-atlas');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(on));
+      btn.classList.toggle('active', on);
+    }
+    this.scene.setAtlasOverview?.(on);
   }
 
   /* =========================================================
@@ -482,6 +494,11 @@ class CerebraApp {
       this.syncHash();
     });
 
+    // Cortical territory shape outlines toggle
+    document.getElementById('btn-atlas')?.addEventListener('click', () => {
+      this.setAtlasMap(!this.atlasMap);
+    });
+
     // Magnification turret
     document.querySelectorAll<HTMLButtonElement>('.ladder-step').forEach((btn) => {
       btn.addEventListener('click', () => this.requestLevel(Number(btn.dataset.level)));
@@ -579,17 +596,20 @@ class CerebraApp {
       this.leftTitle.textContent = '대뇌 · 변연계 · 심부 구조';
       this.atmosphere.style.boxShadow = 'none';
       this.sound.setMood('default');
+      this.setAtlasMap(true);
       this.renderAnatomyList();
       this.selectRegion(this.activeRegionId);
     } else if (mode === 'pathways') {
       this.leftKicker.textContent = 'NEURAL PATHWAYS';
       this.leftTitle.textContent = '감각 · 기억 · 판단 회로';
       this.atmosphere.style.boxShadow = 'none';
+      this.setAtlasMap(false);
       this.renderPathwayList();
       this.selectPathway(this.activePathwayId);
     } else {
       this.leftKicker.textContent = 'AFFECTIVE NEUROSCIENCE';
       this.leftTitle.textContent = '인생의 희노애락 · 감정 회로';
+      this.setAtlasMap(false);
       this.renderEmotionList();
       this.selectEmotion(this.activeEmotionId);
     }

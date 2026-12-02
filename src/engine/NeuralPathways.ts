@@ -259,29 +259,29 @@ export class NeuralPathwaySystem {
       const shifts: boolean[] = [];
 
       for (const p of positions) {
-        // Volumetric halo sprite
+        // Keep lightweight invisible anchors so synaptic arrival bursts & split-view offsets stay exact
         const sMat = new THREE.SpriteMaterial({
           map: this.glowTexture,
           color: baseColor.clone(),
           transparent: true,
-          opacity: 0.22,
+          opacity: 0,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         });
         const sprite = new THREE.Sprite(sMat);
         sprite.position.set(...p);
-        sprite.scale.setScalar(region.radius * 1.45);
+        sprite.visible = false;
         this.beaconsGroup.add(sprite);
         sprites.push(sprite);
 
-        // Clickable core node
         const mMat = new THREE.MeshBasicMaterial({
           color: baseColor.clone(),
           transparent: true,
-          opacity: 0.65,
+          opacity: 0,
         });
         const mesh = new THREE.Mesh(coreGeo, mMat);
         mesh.position.set(...p);
+        mesh.visible = false;
         mesh.userData.regionId = region.id;
         this.beaconsGroup.add(mesh);
         coreMeshes.push(mesh);
@@ -371,11 +371,7 @@ export class NeuralPathwaySystem {
   }
 
   public getClickableMeshes(): THREE.Object3D[] {
-    const out: THREE.Object3D[] = [];
-    for (const b of this.beacons.values()) {
-      out.push(...b.coreMeshes);
-    }
-    return out;
+    return [];
   }
 
   public setConnectomeIntensity(intensity: number): void {
@@ -466,6 +462,7 @@ export class NeuralPathwaySystem {
       });
       patchSplitMaterial(tubeMat);
       const tube = new THREE.Mesh(tubeGeo, tubeMat);
+      tube.renderOrder = 12;
       this.activeGroup.add(tube);
 
       // Two staggered glowing action-potential comets per tract
@@ -482,6 +479,7 @@ export class NeuralPathwaySystem {
         });
         const head = new THREE.Sprite(headMat);
         head.scale.setScalar(0.24);
+        head.renderOrder = 12.2;
         this.activeGroup.add(head);
 
         const trail: THREE.Sprite[] = [];
@@ -497,6 +495,7 @@ export class NeuralPathwaySystem {
           });
           const ts = new THREE.Sprite(trMat);
           ts.scale.setScalar(0.17 * (1 - (0.75 * tr) / TRAIL));
+          ts.renderOrder = 12.1;
           this.activeGroup.add(ts);
           trail.push(ts);
         }
@@ -591,8 +590,8 @@ export class NeuralPathwaySystem {
     elapsed: number,
     speedMultiplier: number,
     playing: boolean,
-    selectedRegionId: string | null,
-    hoveredRegionId: string | null
+    _selectedRegionId: string | null,
+    _hoveredRegionId: string | null
   ): CascadeState {
     if (playing) {
       this.simTime += dt * speedMultiplier;
@@ -661,63 +660,12 @@ export class NeuralPathwaySystem {
       }
     }
 
-    // 3. Update anatomical region beacons (pulses bright when stage hits that region!)
-    const currentStageRegion = this.stageRegions[currentStage] ?? null;
-    for (const [id, beacon] of this.beacons.entries()) {
-      const isActive = this.activeRegionIds.has(id);
-      const isSelected = id === selectedRegionId;
-      const isHovered = id === hoveredRegionId;
-      const isCurrentStage = id === currentStageRegion && this.activeTracts.length > 0;
-
-      const reg = REGION_MAP.get(id)!;
-      const beat = 0.5 + 0.5 * Math.sin(elapsed * (isCurrentStage ? 5.2 : 2.2) + id.length);
-
-      // While a circuit plays, regions outside it recede so the active path reads first
-      const circuitShown = this.activeTracts.length > 0;
-      let haloOpacity = circuitShown ? 0.035 : 0.08;
-      let haloScale = reg.radius * 1.1;
-      let coreOpacity = circuitShown ? 0.12 : 0.28;
-      let coreScale = 0.72;
-
-      if (isActive) {
-        haloOpacity = isCurrentStage ? 0.68 + 0.24 * beat : 0.36 + 0.14 * beat;
-        haloScale = reg.radius * (isCurrentStage ? 2.15 + 0.35 * beat : 1.55 + 0.18 * beat);
-        coreOpacity = isCurrentStage ? 1.0 : 0.85;
-        coreScale = isCurrentStage ? 1.38 + 0.22 * beat : 1.08;
-      }
-      if (isSelected) {
-        haloOpacity = 0.78 + 0.18 * beat;
-        haloScale = reg.radius * (2.3 + 0.28 * beat);
-        coreOpacity = 1.0;
-        coreScale = 1.48;
-      } else if (isHovered) {
-        haloOpacity = Math.max(haloOpacity, 0.58);
-        haloScale = Math.max(haloScale, reg.radius * 1.85);
-        coreOpacity = 1.0;
-        coreScale = Math.max(coreScale, 1.32);
-      }
-
-      const activeTint = isActive && this.activeTracts.length > 0 ? this.primaryColor : beacon.baseColor;
-
-      // Right-cortex beacons travel with the split-open right hemisphere
+    // 3. Keep hidden region anchors synced with split-open right hemisphere for synaptic bursts
+    for (const beacon of this.beacons.values()) {
       for (let k = 0; k < beacon.baseX.length; k++) {
         const x = beacon.baseX[k] + (beacon.shifts[k] ? this.splitOffset : 0);
         beacon.sprites[k].position.x = x;
         beacon.coreMeshes[k].position.x = x;
-      }
-
-      for (const s of beacon.sprites) {
-        const sm = s.material as THREE.SpriteMaterial;
-        sm.opacity = haloOpacity;
-        sm.color.copy(activeTint);
-        s.scale.setScalar(haloScale);
-      }
-      for (const m of beacon.coreMeshes) {
-        const mm = m.material as THREE.MeshBasicMaterial;
-        mm.opacity = coreOpacity;
-        if (isSelected || isCurrentStage) mm.color.setRGB(1, 1, 1).lerp(activeTint, 0.45);
-        else mm.color.copy(activeTint);
-        m.scale.setScalar(coreScale);
       }
     }
 
