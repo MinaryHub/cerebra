@@ -340,9 +340,10 @@ export class BrainScene implements SceneController {
     this.leftHemi.renderOrder = 14;
     this.rightHemi.renderOrder = 15;
 
-    // Lightweight copies of the sculpted hemispheres: shared by hover ray-picking & cortical territory patches (~8x lighter than 288x216!)
-    const leftLightGeo = createHemisphereGeometry(-1, 112, 84);
-    const rightLightGeo = createHemisphereGeometry(1, 112, 84);
+    // Detailed intermediate hemisphere meshes: shared by hover ray-picking & 3D cortical volumetric slabs
+    const [volW, volH] = touch ? [112, 84] : [144, 108];
+    const leftLightGeo = createHemisphereGeometry(-1, volW, volH);
+    const rightLightGeo = createHemisphereGeometry(1, volW, volH);
     const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
     for (const [hemi, lightGeo] of [
       [this.leftHemi, leftLightGeo],
