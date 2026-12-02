@@ -209,6 +209,12 @@ body {
   display: block;
 }
 
+.brand-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
 .brand-title {
   font-family: var(--font-sans);
   font-size: 14px;
@@ -216,6 +222,22 @@ body {
   letter-spacing: 0.14em;
   color: var(--text-primary);
   line-height: 1.15;
+}
+
+.brand-version,
+.boot-version {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--accent-gold);
+  opacity: 0.85;
+}
+
+.boot-version {
+  margin-left: 6px;
+  font-size: 11px;
+  vertical-align: middle;
 }
 
 .brand-subtitle {

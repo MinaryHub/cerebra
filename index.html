@@ -49,7 +49,7 @@
     <!-- Shown until the 3D brain has been generated and rendered once -->
     <div id="boot-loader" class="boot-loader" role="status" aria-live="polite">
       <img src="./favicon-64x64.png" alt="" class="boot-icon" width="56" height="56" />
-      <div class="boot-title">CEREBRA 3D</div>
+      <div class="boot-title">CEREBRA 3D <span class="boot-version">v%APP_VERSION%</span></div>
       <div class="boot-text">3D 뇌 모델을 생성하고 있습니다…</div>
       <div class="boot-bar" aria-hidden="true"><span></span></div>
     </div>
@@ -76,7 +76,10 @@
         <div class="brand">
           <img src="./favicon-64x64.png" alt="Cerebra 3D 아이콘" class="brand-icon" />
           <div class="brand-text">
-            <h1 class="brand-title">CEREBRA 3D</h1>
+            <div class="brand-title-row">
+              <h1 class="brand-title">CEREBRA 3D</h1>
+              <span id="app-version" class="brand-version" title="Cerebra 3D v%APP_VERSION% (%BUILD_SHA%)">v%APP_VERSION%</span>
+            </div>
             <p class="brand-subtitle">인간 뇌 신경과학 · 감각 · 희노애락 아틀라스</p>
           </div>
         </div>
