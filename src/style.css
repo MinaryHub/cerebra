@@ -198,7 +198,7 @@ body {
   padding: 8px 14px 8px 10px;
   border-radius: var(--radius-md);
   background: var(--surface-glass);
-  backdrop-filter: blur(18px);
+  backdrop-filter: blur(10px);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-float);
 }
@@ -256,7 +256,7 @@ body {
   padding: 4px;
   border-radius: var(--radius-md);
   background: var(--surface-glass);
-  backdrop-filter: blur(18px);
+  backdrop-filter: blur(10px);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-float);
 }
@@ -313,7 +313,7 @@ body {
   justify-content: center;
   border-radius: 11px;
   background: var(--surface-glass);
-  backdrop-filter: blur(18px);
+  backdrop-filter: blur(10px);
   border: 1px solid var(--border-hairline);
   color: var(--text-secondary);
   cursor: pointer;
@@ -385,7 +385,7 @@ body {
   flex-direction: column;
   border-radius: var(--radius-lg);
   background: var(--surface-glass);
-  backdrop-filter: blur(22px) saturate(120%);
+  backdrop-filter: blur(10px) saturate(112%);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-float);
   overflow: hidden;
@@ -973,7 +973,7 @@ body.immersive-mode .right-inspector {
   padding: 6px 10px;
   border-radius: var(--radius-md);
   background: var(--surface-glass);
-  backdrop-filter: blur(20px);
+  backdrop-filter: blur(10px);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-float);
   max-width: calc(100vw - 32px);
@@ -1426,7 +1426,7 @@ body.micro #btn-lobes {
   padding: 9px 10px 12px 14px;
   border-radius: var(--radius-md);
   background: var(--surface-elevated);
-  backdrop-filter: blur(20px);
+  backdrop-filter: blur(10px);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-float);
   overflow: hidden;
@@ -1969,8 +1969,8 @@ body.no-webgl #btn-reset-cam {
   padding: 7px 12px;
   border-radius: 15px;
   background: rgba(8, 13, 24, 0.86);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(125, 211, 252, 0.22);
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }

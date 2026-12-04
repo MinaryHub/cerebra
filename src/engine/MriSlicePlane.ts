@@ -438,7 +438,10 @@ const MRI_FRAG = /* glsl */ `
     float ax = abs(p.x);
 
     // Instant AABB early-out skips >60% of slice-quad pixels outside the brain envelope
-    if (ax > 1.62 || p.y > 1.52 || p.y < -2.14 || abs(p.z) > 2.20) discard;
+    if (ax > 1.62 || p.y > 1.52 || p.y < -2.14 || abs(p.z) > 2.20) {
+      gl_FragColor = vec4(0.0);
+      return;
+    }
 
     // 1. Evaluate major anatomical organ envelopes in brain-local space
     vec4 hemi = invertHemisphere(p);
@@ -479,8 +482,11 @@ const MRI_FRAG = /* glsl */ `
     float dHindbrain = smin(dStem, dCereb, 0.045);
     float dBrain = smin(dCerebUnion, dHindbrain, 0.04);
 
-    // Discard strictly outside brain silhouette
-    if (dBrain > 0.008) discard;
+    // Transparent outside brain silhouette
+    if (dBrain > 0.008) {
+      gl_FragColor = vec4(0.0);
+      return;
+    }
 
     // Determine dominant anatomical compartment
     float isCerebellum = smoothstep(0.02, -0.02, dCereb) * smoothstep(-0.02, 0.05, dCerebrumBase);
@@ -857,21 +863,45 @@ const FRAME_FRAG = /* glsl */ `
   }
 `;
 
+const CAP_DISPLAY_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const CAP_DISPLAY_FRAG = /* glsl */ `
+  precision highp float;
+  uniform sampler2D uSliceTex;
+  varying vec2 vUv;
+  void main() {
+    vec4 tex = texture2D(uSliceTex, vUv);
+    if (tex.a < 0.5) discard;
+    gl_FragColor = vec4(tex.rgb, 1.0);
+  }
+`;
+
 export class MriSlicePlane {
   public readonly root = new THREE.Group();
   public readonly capMesh: THREE.Mesh;
   public readonly frameMesh: THREE.Mesh;
 
-  private readonly capMat: THREE.ShaderMaterial;
+  private readonly capDisplayMat: THREE.ShaderMaterial;
+  private readonly bakeMat: THREE.ShaderMaterial;
+  private readonly bakeScene = new THREE.Scene();
+  private readonly bakeCam = new THREE.OrthographicCamera(-2.8, 2.8, 2.8, -2.8, -1, 1);
+  private readonly bakeQuad: THREE.Mesh;
   private readonly frameMat: THREE.ShaderMaterial;
   private readonly capToBrain = new THREE.Matrix4();
+  private sliceRT: THREE.WebGLRenderTarget | null = null;
+  private lastBakedKey = '';
 
   constructor() {
     this.root.name = 'MriCrossSection';
     this.root.visible = false;
 
-    const capGeo = new THREE.PlaneGeometry(5.6, 5.6, 1, 1);
-    this.capMat = new THREE.ShaderMaterial({
+    this.bakeMat = new THREE.ShaderMaterial({
       uniforms: {
         uCapToBrain: { value: this.capToBrain },
         uContrast: { value: 0 },
@@ -880,12 +910,27 @@ export class MriSlicePlane {
       vertexShader: MRI_VERT,
       fragmentShader: MRI_FRAG,
       transparent: false,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.bakeQuad = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6, 1, 1), this.bakeMat);
+    this.bakeScene.add(this.bakeQuad);
+
+    const capGeo = new THREE.PlaneGeometry(5.6, 5.6, 1, 1);
+    this.capDisplayMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uSliceTex: { value: null },
+      },
+      vertexShader: CAP_DISPLAY_VERT,
+      fragmentShader: CAP_DISPLAY_FRAG,
+      transparent: false,
       depthTest: true,
       depthWrite: true,
       side: THREE.DoubleSide,
     });
 
-    this.capMesh = new THREE.Mesh(capGeo, this.capMat);
+    this.capMesh = new THREE.Mesh(capGeo, this.capDisplayMat);
     this.capMesh.name = 'MriSliceCap';
     this.capMesh.frustumCulled = false;
 
@@ -911,11 +956,35 @@ export class MriSlicePlane {
     this.root.add(this.capMesh, this.frameMesh);
   }
 
+  private ensureRenderTarget(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+    if (this.sliceRT) return this.sliceRT;
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    const size = coarse ? 768 : 1024;
+    const halfFloat =
+      renderer.capabilities.isWebGL2 &&
+      (renderer.extensions.has('EXT_color_buffer_float') ||
+        renderer.extensions.has('EXT_color_buffer_half_float'));
+    this.sliceRT = new THREE.WebGLRenderTarget(size, size, {
+      type: halfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
+    this.capDisplayMat.uniforms.uSliceTex.value = this.sliceRT.texture;
+    return this.sliceRT;
+  }
+
   /**
-   * Synchronizes the MRI cross-section mesh transform, shader uniforms, and the
-   * world-space THREE.Plane used for hardware clipping of all 3D brain meshes.
+   * Synchronizes the MRI cross-section mesh transform, cached slice texture (re-baked ONLY
+   * when slice parameters actually change), and the world-space clipping plane.
    */
-  public update(state: SliceState, brainMatrixWorld: THREE.Matrix4, clipPlaneOut: THREE.Plane): void {
+  public update(
+    state: SliceState,
+    brainMatrixWorld: THREE.Matrix4,
+    clipPlaneOut: THREE.Plane,
+    renderer: THREE.WebGLRenderer
+  ): void {
     this.root.visible = state.enabled;
     if (!state.enabled) return;
 
@@ -936,8 +1005,25 @@ export class MriSlicePlane {
 
     // Exact local transform from capMesh vertices to brainRoot local coordinates
     this.capToBrain.compose(capPos, _tmpQuat, _unitScale);
-    this.capMat.uniforms.uContrast.value = state.contrast === 't1' ? 0 : state.contrast === 't2' ? 1 : 2;
-    this.capMat.uniforms.uSliceNormal.value.copy(_tmpViewNormal);
+    this.bakeMat.uniforms.uContrast.value = state.contrast === 't1' ? 0 : state.contrast === 't2' ? 1 : 2;
+    this.bakeMat.uniforms.uSliceNormal.value.copy(_tmpViewNormal);
+
+    // Re-bake the 1024×1024 MRI cross-section texture ONLY when slice parameters change!
+    const stateKey = `${state.preset}|${state.position.toFixed(3)}|${state.azimuth.toFixed(1)}|${state.elevation.toFixed(1)}|${state.flipped ? 1 : 0}|${state.contrast}`;
+    if (stateKey !== this.lastBakedKey) {
+      const rt = this.ensureRenderTarget(renderer);
+      const prevTarget = renderer.getRenderTarget();
+      const prevClip = renderer.localClippingEnabled;
+      const prevAutoClear = renderer.autoClear;
+      renderer.localClippingEnabled = false;
+      renderer.autoClear = true;
+      renderer.setRenderTarget(rt);
+      renderer.render(this.bakeScene, this.bakeCam);
+      renderer.setRenderTarget(prevTarget);
+      renderer.localClippingEnabled = prevClip;
+      renderer.autoClear = prevAutoClear;
+      this.lastBakedKey = stateKey;
+    }
 
     // Accent ring color harmonizes with the chosen diagnostic contrast mode
     if (state.contrast === 't1') this.frameMat.uniforms.uAccent.value.set('#7dd3fc');
@@ -956,8 +1042,11 @@ export class MriSlicePlane {
   }
 
   public dispose(): void {
+    this.sliceRT?.dispose();
+    this.bakeQuad.geometry.dispose();
+    this.bakeMat.dispose();
     this.capMesh.geometry.dispose();
-    this.capMat.dispose();
+    this.capDisplayMat.dispose();
     this.frameMesh.geometry.dispose();
     this.frameMat.dispose();
   }
