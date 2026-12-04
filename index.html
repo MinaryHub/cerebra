@@ -223,6 +223,54 @@
         <div id="micro-content" class="inspector-scroll hidden"></div>
       </aside>
 
+      <!-- Interactive 7T MRI Cross-Section Control Drawer (shown when 단면 MRI is active) -->
+      <section id="slice-drawer" class="slice-drawer hidden" aria-label="뇌 단면 MRI 컨트롤">
+        <div class="slice-row">
+          <div class="slice-group" role="group" aria-label="단면 방향 프리셋">
+            <button type="button" class="slice-pill active" data-preset="axial" aria-pressed="true" title="수평 축상면 (Axial)">축상면</button>
+            <button type="button" class="slice-pill" data-preset="sagittal" aria-pressed="false" title="좌우 시상면 (Sagittal)">시상면</button>
+            <button type="button" class="slice-pill" data-preset="coronal" aria-pressed="false" title="전후 관상면 (Coronal)">관상면</button>
+            <button type="button" class="slice-pill" data-preset="oblique" aria-pressed="false" title="임의 3D 각도 단면 (Oblique)">자유 각도</button>
+          </div>
+
+          <div class="slice-divider" aria-hidden="true"></div>
+
+          <label class="slice-slider-wrap" title="단면 위치 이동">
+            <span class="slice-slider-label">위치</span>
+            <input id="slice-pos-slider" type="range" min="-0.92" max="0.92" step="0.01" value="0.04" aria-label="단면 깊이 위치" />
+            <span id="slice-pos-mm" class="slice-mm">S/I -5 mm</span>
+          </label>
+
+          <div class="slice-divider" aria-hidden="true"></div>
+
+          <div class="slice-group" role="group" aria-label="MRI 영상 대비 모드">
+            <button type="button" class="slice-pill active" data-contrast="t1" aria-pressed="true" title="T1 강조 MRI (백질 밝음 · 뇌척수액 어두움)">T1</button>
+            <button type="button" class="slice-pill" data-contrast="t2" aria-pressed="false" title="T2 강조 MRI (뇌척수액 밝음 · 회백질 강조)">T2</button>
+            <button type="button" class="slice-pill" data-contrast="cryo" aria-pressed="false" title="실제 해부 컬러 단면">해부</button>
+          </div>
+
+          <div class="slice-divider" aria-hidden="true"></div>
+
+          <div class="slice-group">
+            <button id="btn-slice-align" type="button" class="slice-action-btn" title="단면 정면으로 카메라 정렬">정면</button>
+            <button id="btn-slice-flip" type="button" class="slice-action-btn" aria-pressed="false" title="절개 방향 반전">반전</button>
+          </div>
+        </div>
+
+        <div id="slice-oblique-row" class="slice-row slice-oblique-row hidden">
+          <label class="slice-slider-wrap" title="수평 방위각 (Azimuth)">
+            <span class="slice-slider-label">방위각 θ</span>
+            <input id="slice-az-slider" type="range" min="0" max="360" step="1" value="38" aria-label="단면 방위각" />
+            <span id="slice-az-val" class="slice-deg">38°</span>
+          </label>
+          <label class="slice-slider-wrap" title="상하 기울기 (Elevation)">
+            <span class="slice-slider-label">기울기 φ</span>
+            <input id="slice-el-slider" type="range" min="-85" max="85" step="1" value="28" aria-label="단면 기울기" />
+            <span id="slice-el-val" class="slice-deg">+28°</span>
+          </label>
+        </div>
+      </section>
+
       <!-- Bottom Interactive Control Dock -->
       <footer class="bottom-dock" aria-label="3D 뷰어 컨트롤">
         <div class="dock-group view-modes" role="group" aria-label="3D 렌더링 스타일">
@@ -264,6 +312,9 @@
           </button>
           <button id="btn-atlas" type="button" class="dock-btn" title="피질 영역별 3D 해부 경계 표시" aria-pressed="false">
             영역 지도
+          </button>
+          <button id="btn-slice" type="button" class="dock-btn" title="원하는 방향의 7T MRI 뇌 단면 보기 (X)" aria-keyshortcuts="X" aria-pressed="false">
+            단면 MRI
           </button>
           <button id="btn-labels" type="button" class="dock-btn active" title="3D 해부학 라벨 표시 (L)" aria-keyshortcuts="L" aria-pressed="true">
             라벨
