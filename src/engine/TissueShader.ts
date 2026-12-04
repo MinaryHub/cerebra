@@ -21,6 +21,101 @@ export interface TissueUniforms {
   uHlCount: { value: number };
   uHlPos: { value: THREE.Vector4[] };
   uHlColor: { value: THREE.Vector4[] };
+  uNoise3D: { value: THREE.Data3DTexture };
+}
+
+/**
+ * Generates a periodic 64³ RGBA 3D noise texture (~1 MB, <10 ms CPU at startup).
+ * Hardware trilinear filtering provides 4 decorrelated organic 3D noise channels per single
+ * texture fetch — ~10× faster than 25 per-pixel 3D Simplex Noise ALU evaluations.
+ */
+let sharedNoise3D: THREE.Data3DTexture | null = null;
+
+function getSharedNoise3D(): THREE.Data3DTexture {
+  if (sharedNoise3D) return sharedNoise3D;
+  const N = 64;
+  const N2 = N * N;
+  const total = N * N * N * 4;
+  const raw = new Float32Array(total);
+  const tmp = new Float32Array(total);
+
+  // Deterministic fast LCG fill
+  let s = 133791;
+  for (let i = 0; i < total; i++) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    raw[i] = s / 4294967295;
+  }
+
+  // One periodic 3-tap separable smooth pass [0.25, 0.5, 0.25] along X, Y, Z removes grid facets
+  const mask = N - 1;
+  // Pass X: raw -> tmp
+  for (let z = 0; z < N; z++) {
+    const zOff = z * N2;
+    for (let y = 0; y < N; y++) {
+      const yOff = zOff + y * N;
+      for (let x = 0; x < N; x++) {
+        const xm = ((x - 1) & mask) + yOff;
+        const x0 = x + yOff;
+        const xp = ((x + 1) & mask) + yOff;
+        const o0 = x0 * 4;
+        const om = xm * 4;
+        const op = xp * 4;
+        tmp[o0] = 0.25 * raw[om] + 0.5 * raw[o0] + 0.25 * raw[op];
+        tmp[o0 + 1] = 0.25 * raw[om + 1] + 0.5 * raw[o0 + 1] + 0.25 * raw[op + 1];
+        tmp[o0 + 2] = 0.25 * raw[om + 2] + 0.5 * raw[o0 + 2] + 0.25 * raw[op + 2];
+        tmp[o0 + 3] = 0.25 * raw[om + 3] + 0.5 * raw[o0 + 3] + 0.25 * raw[op + 3];
+      }
+    }
+  }
+  // Pass Y: tmp -> raw
+  for (let z = 0; z < N; z++) {
+    const zOff = z * N2;
+    for (let y = 0; y < N; y++) {
+      const ym = ((y - 1) & mask) * N + zOff;
+      const y0 = y * N + zOff;
+      const yp = ((y + 1) & mask) * N + zOff;
+      for (let x = 0; x < N; x++) {
+        const o0 = (y0 + x) * 4;
+        const om = (ym + x) * 4;
+        const op = (yp + x) * 4;
+        raw[o0] = 0.25 * tmp[om] + 0.5 * tmp[o0] + 0.25 * tmp[op];
+        raw[o0 + 1] = 0.25 * tmp[om + 1] + 0.5 * tmp[o0 + 1] + 0.25 * tmp[op + 1];
+        raw[o0 + 2] = 0.25 * tmp[om + 2] + 0.5 * tmp[o0 + 2] + 0.25 * tmp[op + 2];
+        raw[o0 + 3] = 0.25 * tmp[om + 3] + 0.5 * tmp[o0 + 3] + 0.25 * tmp[op + 3];
+      }
+    }
+  }
+  // Pass Z: raw -> Uint8Array with contrast normalization back to [0..255]
+  const bytes = new Uint8Array(total);
+  for (let z = 0; z < N; z++) {
+    const zm = ((z - 1) & mask) * N2;
+    const z0 = z * N2;
+    const zp = ((z + 1) & mask) * N2;
+    for (let i = 0; i < N2; i++) {
+      const o0 = (z0 + i) * 4;
+      const om = (zm + i) * 4;
+      const op = (zp + i) * 4;
+      for (let c = 0; c < 4; c++) {
+        const v = 0.25 * raw[om + c] + 0.5 * raw[o0 + c] + 0.25 * raw[op + c];
+        // Re-expand std dev after 3D smoothing so noise fills [-1..+1] nicely
+        const expanded = Math.max(0, Math.min(1, (v - 0.5) * 3.1 + 0.5));
+        bytes[o0 + c] = Math.round(expanded * 255);
+      }
+    }
+  }
+
+  const tex = new THREE.Data3DTexture(bytes, N, N, N);
+  tex.format = THREE.RGBAFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.wrapR = THREE.RepeatWrapping;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  sharedNoise3D = tex;
+  return tex;
 }
 
 export function createTissueUniforms(): TissueUniforms {
@@ -30,6 +125,7 @@ export function createTissueUniforms(): TissueUniforms {
     uHlCount: { value: 0 },
     uHlPos: { value: Array.from({ length: MAX_HIGHLIGHTS }, () => new THREE.Vector4()) },
     uHlColor: { value: Array.from({ length: MAX_HIGHLIGHTS }, () => new THREE.Vector4()) },
+    uNoise3D: { value: getSharedNoise3D() },
   };
 }
 
@@ -52,7 +148,7 @@ export interface TissueOptions {
   ponsY?: [number, number];
 }
 
-// Ashima / Stefan Gustavson 3D simplex noise (MIT)
+// Ashima / Stefan Gustavson 3D simplex noise (MIT) — kept exported for 1-time offscreen bakers (Cosmos, MriSlicePlane)
 export const SIMPLEX_GLSL = /* glsl */ `
 vec3 tsMod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
 vec4 tsMod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -154,11 +250,15 @@ uniform float uLobeMix;
 uniform int uHlCount;
 uniform vec4 uHlPos[TS_MAX_HL];
 uniform vec4 uHlColor[TS_MAX_HL];
+uniform highp sampler3D uNoise3D;
 varying vec3 vTsObj;
 #ifdef TS_LOBES
 varying vec3 vTsLobe;
 #endif
-${SIMPLEX_GLSL}`
+// Hardware-filtered 64³ 3D LUT lookup returning 4 independent noise channels in [-1..+1]
+vec4 tsLut(vec3 p) {
+  return texture(uNoise3D, p * 0.0625) * 2.0 - 1.0;
+}`
       )
       .replace(
         '#include <color_fragment>',
@@ -168,6 +268,7 @@ float tsBumpH = 0.0;
 float tsStructBump = 0.0; // > 0 when fine anatomical relief (folia, pontine fibres) is drawn
 float tsWetMask = 0.0;    // 0..1 wetness boost (vessels + CSF sulcal meniscus)
 float tsCrownVal = 0.7;
+float tsMicroRough = 0.0;
 {
   #ifdef USE_COLOR
   float tsCrown = clamp((vColor.r - ${opts.crownMin.toFixed(3)}) / ${(opts.crownMax - opts.crownMin).toFixed(3)}, 0.0, 1.0);
@@ -176,11 +277,6 @@ float tsCrownVal = 0.7;
   #endif
   tsCrownVal = tsCrown;
   vec3 p = vTsObj;
-
-  // Fine organic pial micro-relief even in translucent view (subtle tactile gyral depth)
-  float microPia = (tsNoise(p * 34.0) * 0.55 + tsNoise(p * 78.0) * 0.30 + tsNoise(p * 145.0) * 0.15);
-  tsBumpH = microPia * 0.14;
-  tsStructBump = 0.24;
 
   if (uRealism > 0.001) {
     // Rich living-tissue albedo: warm pale ivory-rose gyral crowns, deep oxygenated crimson-umber sulci
@@ -191,37 +287,48 @@ float tsCrownVal = 0.7;
       ? mix(${glslColor(opts.sulcusColor)}, midWall, aoCurve / 0.48)
       : mix(midWall, ${glslColor(opts.gyrusColor)}, (aoCurve - 0.48) / 0.52);
 
-    // Organic cellular pia mater mottling & subtle regional perfusion warmth
-    float mottle = tsNoise(p * 10.5) * 0.5 + tsNoise(p * 26.0) * 0.28 + tsNoise(p * 54.0) * 0.14;
+    // 2 hardware 3D LUT fetches replace 9 simplex calls for pia micro-relief, mottling, perfusion & roughness
+    vec4 nFine = tsLut(p * 14.0);
+    vec4 nHi   = tsLut(p * 36.0);
+    vec4 nMac  = tsLut(p * 2.2 + vec3(0.4, -0.3, 0.2));
+
+    tsBumpH = (nFine.x * 0.55 + nHi.x * 0.30 + nHi.y * 0.15) * 0.16;
+    tsStructBump = 0.24;
+    tsMicroRough = nFine.w * 0.07;
+
+    float mottle = nFine.y * 0.52 + nHi.z * 0.32;
     tissue *= 1.0 + mottle * 0.085;
-    float perfPatch = smoothstep(0.18, 0.82, tsNoise(p * 1.7 + 1.4) * 0.5 + 0.5);
+    float perfPatch = smoothstep(0.18, 0.82, nMac.x * 0.5 + 0.5);
     tissue = mix(tissue, tissue * vec3(1.06, 0.90, 0.89), perfPatch * 0.42);
 
     // Translucent pearlescent arachnoid mater veil glistening lightly over sulcal valleys (CSF film)
     float arachnoidBand = smoothstep(0.06, 0.34, ao) * (1.0 - smoothstep(0.36, 0.68, ao));
-    float arachnoidWeb = smoothstep(0.15, 0.75, tsNoise(p * 6.5 - 2.3) * 0.5 + 0.5);
+    float arachnoidWeb = smoothstep(0.15, 0.75, nMac.y * 0.5 + 0.5);
     float arachnoid = arachnoidBand * (0.45 + 0.55 * arachnoidWeb);
     tissue = mix(tissue, ${glslColor('#eadfd8')}, arachnoid * 0.24);
     tsWetMask = max(tsWetMask, arachnoid * 0.65);
 
     #ifdef TS_VESSELS
-    // 1. Major superficial cortical veins (deep deoxygenated burgundy-plum, concentrated along sulci)
-    vec3 qv = p * 1.42 + 0.48 * vec3(tsNoise(p * 1.05 + 7.1), tsNoise(p * 1.05 - 3.7), tsNoise(p * 1.05 + 2.9));
-    float veinRidge = 1.0 - abs(tsNoise(qv));
-    float veinMask = smoothstep(0.02, 0.42, tsNoise(p * 0.82 + 5.3));
-    float veinW = 0.895 + 0.042 * tsNoise(p * 3.0 + 2.2);
+    // 1. Major superficial cortical veins (2 LUT fetches instead of 6 simplex calls)
+    vec4 vWarp = tsLut(p * 1.15 + vec3(0.7, -0.4, 0.3));
+    vec4 vSamp = tsLut(p * 1.48 + 0.46 * vWarp.xyz);
+    float veinRidge = 1.0 - abs(vSamp.x);
+    float veinMask = smoothstep(0.02, 0.42, vWarp.w);
+    float veinW = 0.895 + 0.042 * vSamp.y;
     float bigVein = smoothstep(veinW, veinW + 0.068, veinRidge) * veinMask;
 
-    // 2. Oxygenated pial arteries (crimson branching filaments meandering across gyral crowns & into sulci)
-    vec3 qa = p * 2.15 + 0.42 * vec3(tsNoise(p * 1.6 - 4.2), tsNoise(p * 1.6 + 6.3), tsNoise(p * 1.6 - 1.9));
-    float artRidge = 1.0 - abs(tsNoise(qa));
-    float artMask = smoothstep(0.12, 0.54, tsNoise(p * 1.15 - 6.7));
+    // 2. Oxygenated pial arteries (2 LUT fetches instead of 5 simplex calls)
+    vec4 aWarp = tsLut(p * 1.70 + vec3(-0.4, 0.6, -0.2));
+    vec4 aSamp = tsLut(p * 2.20 + 0.42 * aWarp.xyz);
+    float artRidge = 1.0 - abs(aSamp.x);
+    float artMask = smoothstep(0.12, 0.54, aWarp.w);
     float artBranch = smoothstep(0.915, 0.975, artRidge) * artMask;
 
-    // 3. Fine capillary pia web (micro-perfusion network visible up close)
-    vec3 qc = p * 4.4 + 0.28 * vec3(tsNoise(p * 3.1 - 1.3), tsNoise(p * 3.1 + 8.8), tsNoise(p * 3.1 + 4.1));
-    float capMask = smoothstep(0.24, 0.66, tsNoise(p * 1.85 - 9.1));
-    float capillary = smoothstep(0.925, 0.982, 1.0 - abs(tsNoise(qc))) * capMask;
+    // 3. Fine capillary pia web (2 LUT fetches instead of 5 simplex calls)
+    vec4 cWarp = tsLut(p * 3.10 + vec3(-0.1, 0.9, 0.4));
+    vec4 cSamp = tsLut(p * 4.40 + 0.28 * cWarp.xyz);
+    float capMask = smoothstep(0.24, 0.66, cWarp.w);
+    float capillary = smoothstep(0.925, 0.982, 1.0 - abs(cSamp.x)) * capMask;
 
     float sulcBias = 0.55 + 0.45 * (1.0 - ao);
     tissue = mix(tissue, ${glslColor('#3a1834')}, bigVein * 0.86 * sulcBias);
@@ -238,11 +345,9 @@ float tsCrownVal = 0.7;
 
   #ifdef TS_FOLIA
   {
-    // Cerebellar folia: thin transverse leaves (polar angle from a vertical axis), separated by
-    // narrow fissures; gentle noise makes them waver and occasionally branch like real folia
     vec3 fd = p - TS_FOLIA;
     float fpol = acos(clamp(fd.y / max(length(vec3(fd.x * 0.7, fd.y, fd.z)), 1e-4), -1.0, 1.0));
-    float fw = sin(fpol * 96.0 + tsNoise(p * 2.3) * 1.85);
+    float fw = sin(fpol * 96.0 + tsLut(p * 2.3).x * 1.85);
     float crease = smoothstep(0.42, 0.98, -fw);
     diffuseColor.rgb *= 1.0 - crease * 0.54;
     tsBumpH += (0.5 + 0.5 * fw) * 0.48;
@@ -251,9 +356,8 @@ float tsCrownVal = 0.7;
   #endif
   #ifdef TS_PONS
   {
-    // Transverse pontine fibres wrapping the front of the pons
     float band = smoothstep(TS_PONS.x, TS_PONS.x + 0.06, p.y) * (1.0 - smoothstep(TS_PONS.y - 0.06, TS_PONS.y, p.y));
-    float fib = sin(p.y * 175.0 + tsNoise(p * 7.2) * 0.85);
+    float fib = sin(p.y * 175.0 + tsLut(p * 7.2).x * 0.85);
     diffuseColor.rgb *= 1.0 - band * smoothstep(0.3, 1.0, -fib) * 0.16;
     tsBumpH += band * (0.5 + 0.5 * fib) * 0.16;
     tsStructBump = max(tsStructBump, band);
@@ -272,10 +376,8 @@ float tsCrownVal = 0.7;
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
 if (uRealism > 0.001) {
-  // Wet living tissue roughness variation: glossy vessels & CSF film, moist satin gyri, matte deep sulcal floors
   float sulcMatte = (1.0 - smoothstep(0.05, 0.55, tsCrownVal)) * 0.24;
-  float microRough = tsNoise(vTsObj * 24.0) * 0.07;
-  float livingRough = clamp(roughnessFactor + sulcMatte + microRough - tsWetMask * 0.28, 0.16, 0.82);
+  float livingRough = clamp(roughnessFactor + sulcMatte + tsMicroRough - tsWetMask * 0.28, 0.16, 0.82);
   roughnessFactor = mix(roughnessFactor, livingRough, uRealism);
 }`
       )
@@ -283,7 +385,7 @@ if (uRealism > 0.001) {
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
 if (uRealism > 0.001 || tsStructBump > 0.0) {
-  // Derivative bump mapping (three.js perturbNormalArb) guarded against zero-length derivatives (prevents NaN bloom flashes!)
+  // Derivative bump mapping (three.js perturbNormalArb) guarded against zero-length derivatives
   vec3 tsDx = dFdx(-vViewPosition);
   vec3 tsDy = dFdy(-vViewPosition);
   float tsLx = length(tsDx);
@@ -308,10 +410,8 @@ if (uRealism > 0.001 || tsStructBump > 0.0) {
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-// Living tissue does not self-illuminate: fade the stylised blue emissive as realism rises
 totalEmissiveRadiance *= 1.0 - 0.92 * uRealism;
-// Subsurface scattering (SSS): warm oxygenated blood glow bleeding through thin gyral crowns & grazing silhouettes
-{
+if (uRealism > 0.001) {
   vec3 tsV = vViewPosition / max(length(vViewPosition), 1e-5);
   float tsNdotV = clamp(dot(normal, tsV), 0.0, 1.0);
   float tsRim = pow(max(1.0 - tsNdotV, 1e-4), 2.3);

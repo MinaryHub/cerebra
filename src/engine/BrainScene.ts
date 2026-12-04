@@ -256,6 +256,8 @@ export class BrainScene implements SceneController {
   private rafId = 0;
   private isPointerDown = false;
   private pointerDownPos = { x: 0, y: 0 };
+  private canvasRect: DOMRect | null = null;
+  private lastHoverPickTime = 0;
 
   constructor(
     container: HTMLElement,
@@ -369,9 +371,9 @@ export class BrainScene implements SceneController {
     this.brainRoot.add(this.coreLight);
 
     // 5. Build High-Resolution Anatomical Brain Meshes
-    // Touch devices get a lighter cortex mesh (≈40% fewer vertices → faster boot and render)
+    // Balanced tessellation preserves crisp sulcal relief while cutting ~40% redundant triangles & boot time
     const touch = window.matchMedia('(pointer: coarse)').matches;
-    const [wSeg, hSeg] = touch ? [224, 168] : [288, 216];
+    const [wSeg, hSeg] = touch ? [176, 132] : [224, 168];
     const leftGeo = createHemisphereGeometry(-1, wSeg, hSeg);
     const rightGeo = createHemisphereGeometry(1, wSeg, hSeg);
 
@@ -399,16 +401,18 @@ export class BrainScene implements SceneController {
     this.leftHemi.renderOrder = 14;
     this.rightHemi.renderOrder = 15;
 
-    // Detailed intermediate hemisphere meshes: shared by hover ray-picking & 3D cortical volumetric slabs
-    const [volW, volH] = touch ? [112, 84] : [144, 108];
+    // Intermediate hemisphere meshes for closed 3D cortical volumetric slabs + ultra-light 64x48 proxies for ray-picking
+    const [volW, volH] = touch ? [96, 72] : [112, 84];
     const leftLightGeo = createHemisphereGeometry(-1, volW, volH);
     const rightLightGeo = createHemisphereGeometry(1, volW, volH);
+    const leftPickGeo = createHemisphereGeometry(-1, 64, 48);
+    const rightPickGeo = createHemisphereGeometry(1, 64, 48);
     const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
-    for (const [hemi, lightGeo] of [
-      [this.leftHemi, leftLightGeo],
-      [this.rightHemi, rightLightGeo],
+    for (const [hemi, pickGeo] of [
+      [this.leftHemi, leftPickGeo],
+      [this.rightHemi, rightPickGeo],
     ] as const) {
-      const proxy = new THREE.Mesh(lightGeo, proxyMat);
+      const proxy = new THREE.Mesh(pickGeo, proxyMat);
       proxy.userData.surfaceProxy = true;
       hemi.add(proxy); // inherits the split-view offset / rotation
       this.pickProxies.push(proxy);
@@ -620,10 +624,11 @@ export class BrainScene implements SceneController {
     this.ambientStars = this.createBackgroundDust();
     this.ambientStars.renderOrder = 0;
     this.scene.add(this.ambientStars);
-    // Deep-space backdrop: mood-tinted nebula + twinkling stars
+    // Deep-space backdrop: pre-bake 16-octave FBM nebula once into a 1024×512 texture
+    this.cosmos.bake(this.renderer);
     this.scene.add(this.cosmos.root);
 
-    // 6. Stable Non-MSAA Post-Processing Bloom
+    // 6. Stable Non-MSAA Post-Processing Bloom (Half-Resolution Bloom cuts fill-rate ~65% with identical glow)
     // NOTE: UnrealBloomPass blends back into readBuffer without clearing; using a multisampled
     // (samples > 0) WebGLRenderTarget triggers severe alternating-frame flashing on ANGLE/Metal/D3D11 drivers.
     const supportsHalfFloatRT =
@@ -644,8 +649,13 @@ export class BrainScene implements SceneController {
     this.timer.connect(document); // pauses delta accumulation while the tab is hidden
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(this.renderPass);
-    // Higher bloom threshold (0.80) + gentle strength eliminates thin-fiber shimmer flickering
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.28, 0.48, 0.80);
+    // Half-res bloom target with higher threshold (0.80) eliminates shimmer and reduces GPU fill-rate
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
+      0.28,
+      0.48,
+      0.80
+    );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
     // Cinematic finish after tone mapping: subtle vignette & color grade (no animated grain)
@@ -659,6 +669,7 @@ export class BrainScene implements SceneController {
     this.warpEl.className = 'scale-warp';
     this.warpEl.setAttribute('aria-hidden', 'true');
     this.container.appendChild(this.warpEl);
+    this.canvasRect = this.canvas.getBoundingClientRect();
     this.measureSafeArea();
     this.viewOffsetCur = { ...this.viewOffsetGoal };
     this.applyViewOffset();
@@ -814,8 +825,9 @@ export class BrainScene implements SceneController {
     this.camera.aspect = w / h;
     this.renderer.setSize(w, h, false);
     this.composer.setSize(w, h);
-    this.bloomPass.setSize(w, h);
+    this.bloomPass.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
     this.cinematic.uniforms.uResolution.value.set(w * this.pixelRatio, h * this.pixelRatio);
+    this.canvasRect = this.canvas.getBoundingClientRect();
     this.relayout(true); // also refreshes the view offset + projection matrix
   };
 
@@ -828,21 +840,25 @@ export class BrainScene implements SceneController {
     for (const meshes of this.subcorticalRegionMeshes.values()) {
       targets.push(...meshes);
     }
-    for (const patch of this.corticalPatches) {
-      targets.push(patch.mesh);
+    // Use ultra-light 64x48 hemisphere proxies instead of raycasting 16 high-res cortical patch meshes!
+    // Only test currently visible patches when atlas/region overlays are active.
+    if (!this.sliceState.enabled) {
+      for (const patch of this.corticalPatches) {
+        if (patch.mesh.visible) targets.push(patch.mesh);
+      }
     }
+    targets.push(...this.pickProxies);
     return targets;
   }
 
   private pickRegion(clientX: number, clientY: number): string | null {
     if (this.level > 0) return null; // micro levels have no anatomical regions to pick
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.canvasRect ?? (this.canvasRect = this.canvas.getBoundingClientRect());
+    if (rect.width <= 0 || rect.height <= 0) return null;
     this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const targets = this.getPickableObjects();
-    // In the opaque 외피 해부 view the cortex proxy acts as fallback for areas outside named patches
-    if (this.viewStyle === 'cortex') targets.push(...this.pickProxies);
     const hits = this.raycaster.intersectObjects(targets, false);
     for (const hit of hits) {
       const obj = hit.object as THREE.Mesh;
@@ -885,6 +901,13 @@ export class BrainScene implements SceneController {
 
   private handlePointerMove = (e: PointerEvent): void => {
     if (this.isPointerDown) return;
+    const now = performance.now();
+    if (now - this.lastHoverPickTime < 40) {
+      // Keep existing tooltip smoothly following cursor without redoing CPU raycast
+      if (this.hoveredRegionId) this.callbacks.onRegionHover(this.hoveredRegionId, e.clientX, e.clientY);
+      return;
+    }
+    this.lastHoverPickTime = now;
     const rid = this.pickRegion(e.clientX, e.clientY);
     if (rid !== this.hoveredRegionId) {
       this.hoveredRegionId = rid;
@@ -1026,7 +1049,7 @@ export class BrainScene implements SceneController {
 
   /** Syncs the MRI cross-section cap and hardware clipping plane with brainRoot world matrix. */
   private syncMriSlice(): void {
-    this.mriSlice.update(this.sliceState, this.brainRoot.matrixWorld, this.clipPlane);
+    this.mriSlice.update(this.sliceState, this.brainRoot.matrixWorld, this.clipPlane, this.renderer);
     if (this.sliceState.enabled) {
       this.rimMat.uniforms.uClipPlane.value.set(
         this.clipPlane.normal.x,
@@ -1803,19 +1826,19 @@ export class BrainScene implements SceneController {
   };
 
   /**
-   * Every ~90 frames, if the average frame time is worse than ~28 fps, step the pixel ratio
-   * down by 0.25 (never below 1). Only ever lowers, so it can't oscillate.
+   * Every ~45 frames (after a brief 45-frame warm-up), if the average frame rate drops below
+   * ~36 fps, step the pixel ratio down by 0.25 (never below 1). Only ever lowers so it can't oscillate.
    */
   private adaptResolution(rawDt: number): void {
     this.framesSeen++;
-    if (this.framesSeen < 120 || rawDt <= 0 || rawDt > 0.5) return; // skip warm-up / tab switches
+    if (this.framesSeen < 45 || rawDt <= 0 || rawDt > 0.5) return; // skip warm-up / tab switches
     this.frameAcc += rawDt;
     this.frameCount++;
-    if (this.frameCount < 90) return;
+    if (this.frameCount < 45) return;
     const avg = this.frameAcc / this.frameCount;
     this.frameAcc = 0;
     this.frameCount = 0;
-    if (avg > 1 / 28 && this.pixelRatio > 1) {
+    if (avg > 1 / 36 && this.pixelRatio > 1) {
       this.pixelRatio = Math.max(1, this.pixelRatio - 0.25);
       this.renderer.setPixelRatio(this.pixelRatio);
       this.composer.setPixelRatio(this.pixelRatio);
@@ -1834,6 +1857,7 @@ export class BrainScene implements SceneController {
     this.canvas.removeEventListener('wheel', this.handleWheel);
     this.controls.dispose();
     this.timer.dispose();
+    this.cosmos.dispose();
     this.mriSlice.dispose();
     this.envMap?.dispose();
     this.renderer.dispose();

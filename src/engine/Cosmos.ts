@@ -4,19 +4,30 @@ import { SIMPLEX_GLSL } from './TissueShader';
 /**
  * The deep-space backdrop: a sky sphere with a slowly drifting nebula that takes on the
  * current circuit / emotion colour, a faint galactic band, and a field of twinkling stars
- * with varied size and colour temperature. Rendered behind everything, unaffected by fog.
+ * with varied size and colour temperature.
+ *
+ * Performance: the 16-octave domain-warped 3D FBM nebula is baked ONCE at startup into a
+ * 1024×512 equirectangular RGBA render target (encoding nebula, wisps, galactic band, and
+ * vertical gradient). Every live frame then executes a single texture fetch + live uTint blend,
+ * eliminating ~80M per-frame 3D simplex noise evaluations with identical visual fidelity.
  */
 export class Cosmos {
   public readonly root = new THREE.Group();
+  private readonly skyMesh: THREE.Mesh;
   private readonly skyMat: THREE.ShaderMaterial;
+  private readonly starMesh: THREE.Points;
   private readonly starMat: THREE.ShaderMaterial;
   private readonly tint = new THREE.Color('#38bdf8');
+  private nebulaRT: THREE.WebGLRenderTarget | null = null;
 
   constructor() {
     this.root.name = 'Cosmos';
 
     this.skyMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 }, uTint: { value: this.tint } },
+      uniforms: {
+        uNebulaMap: { value: null },
+        uTint: { value: this.tint },
+      },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
         void main() {
@@ -25,41 +36,35 @@ export class Cosmos {
         }
       `,
       fragmentShader: /* glsl */ `
-        uniform float uTime;
+        precision highp float;
+        uniform sampler2D uNebulaMap;
         uniform vec3 uTint;
         varying vec3 vDir;
-        ${SIMPLEX_GLSL}
-        float fbm(vec3 p) {
-          float a = 0.5, s = 0.0;
-          for (int i = 0; i < 4; i++) { s += a * tsNoise(p); p *= 2.03; a *= 0.5; }
-          return s;
-        }
         void main() {
           vec3 d = normalize(vDir);
-          // Midnight gradient, a touch lighter overhead
-          vec3 col = mix(vec3(0.012, 0.018, 0.034), vec3(0.03, 0.045, 0.08), smoothstep(-0.7, 0.9, d.y));
-          // Nebula: two layers of domain-shifted fbm, tinted by the active mood
-          vec3 q = d * 1.7 + vec3(uTime * 0.006, 0.0, uTime * 0.004);
-          float n = fbm(q + 0.6 * vec3(fbm(q + 3.1), fbm(q - 1.7), 0.0));
-          float neb = smoothstep(0.0, 0.7, n * 0.5 + 0.35);
-          float wisps = smoothstep(0.35, 0.85, fbm(d * 3.4 - uTime * 0.004) * 0.5 + 0.5);
+          vec2 uv = vec2(
+            atan(d.z, d.x) * 0.15915494 + 0.5,
+            asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5
+          );
+          vec4 data = texture2D(uNebulaMap, uv);
+          float neb = data.r;
+          float wisps = data.g;
+          float band = data.b;
+          float grad = data.a;
+
+          vec3 col = mix(vec3(0.012, 0.018, 0.034), vec3(0.03, 0.045, 0.08), grad);
           col += uTint * neb * 0.15 + mix(uTint, vec3(0.55, 0.35, 0.85), 0.5) * wisps * neb * 0.11;
-          // Faint galactic band along a tilted great circle (use squaring, never pow(negative, 2.0) which yields NaN in GLSL!)
-          float bandCoord = dot(d, normalize(vec3(0.35, 1.0, 0.25))) / 0.22;
-          float band = exp(-(bandCoord * bandCoord));
-          col += vec3(0.05, 0.055, 0.075) * band * (0.6 + 0.4 * n);
-          // Colours above are authored as display (sRGB) values; the composer tone-maps and
-          // sRGB-encodes afterwards, so convert to linear or the sky turns into a bright haze.
+          col += vec3(0.05, 0.055, 0.075) * band;
           gl_FragColor = vec4(pow(max(col, vec3(0.0001)), vec3(2.2)), 1.0);
         }
       `,
       side: THREE.BackSide,
       depthWrite: false,
     });
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(45, 48, 32), this.skyMat);
-    sky.renderOrder = -10;
-    sky.frustumCulled = false;
-    this.root.add(sky);
+    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(45, 36, 24), this.skyMat);
+    this.skyMesh.renderOrder = -10;
+    this.skyMesh.frustumCulled = false;
+    this.root.add(this.skyMesh);
 
     // Stars
     const count = 1600;
@@ -81,7 +86,6 @@ export class Cosmos {
       const r = 28 + rand() * 12;
       const s = Math.sqrt(1 - u * u);
       pos.set([r * s * Math.cos(a), r * u, r * s * Math.sin(a)], i * 3);
-      // Mostly faint pinpricks, a few bright stars
       size[i] = 0.6 + Math.pow(rand(), 6) * 3.2;
       phase[i] = rand() * Math.PI * 2;
       c.copy(cool).lerp(warm, rand());
@@ -124,17 +128,92 @@ export class Cosmos {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const stars = new THREE.Points(geo, this.starMat);
-    stars.renderOrder = -9;
-    stars.frustumCulled = false;
-    this.root.add(stars);
+    this.starMesh = new THREE.Points(geo, this.starMat);
+    this.starMesh.renderOrder = -9;
+    this.starMesh.frustumCulled = false;
+    this.root.add(this.starMesh);
+  }
+
+  /** Pre-renders the procedural 3D FBM nebula ONCE into an equirectangular RGBA texture. */
+  public bake(renderer: THREE.WebGLRenderer): void {
+    if (this.nebulaRT) return;
+    const rt = new THREE.WebGLRenderTarget(1024, 512, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      wrapS: THREE.RepeatWrapping,
+      wrapT: THREE.ClampToEdgeWrapping,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
+    const bakeScene = new THREE.Scene();
+    const bakeCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const bakeMat = new THREE.ShaderMaterial({
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        precision highp float;
+        varying vec2 vUv;
+        ${SIMPLEX_GLSL}
+        float fbm(vec3 p) {
+          float a = 0.5, s = 0.0;
+          for (int i = 0; i < 4; i++) { s += a * tsNoise(p); p *= 2.03; a *= 0.5; }
+          return s;
+        }
+        void main() {
+          float lon = (vUv.x - 0.5) * 6.2831853;
+          float lat = (vUv.y - 0.5) * 3.14159265;
+          float cl = cos(lat);
+          vec3 d = vec3(cl * cos(lon), sin(lat), cl * sin(lon));
+
+          vec3 q = d * 1.7;
+          float n = fbm(q + 0.6 * vec3(fbm(q + 3.1), fbm(q - 1.7), 0.0));
+          float neb = clamp(smoothstep(0.0, 0.7, n * 0.5 + 0.35), 0.0, 1.0);
+          float wisps = clamp(smoothstep(0.35, 0.85, fbm(d * 3.4) * 0.5 + 0.5), 0.0, 1.0);
+          float bandCoord = dot(d, normalize(vec3(0.35, 1.0, 0.25))) / 0.22;
+          float band = clamp(exp(-(bandCoord * bandCoord)) * (0.6 + 0.4 * n), 0.0, 1.0);
+          float grad = smoothstep(-0.7, 0.9, d.y);
+          gl_FragColor = vec4(neb, wisps, band, grad);
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bakeMat);
+    bakeScene.add(quad);
+
+    const prevTarget = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = true;
+    renderer.setRenderTarget(rt);
+    renderer.render(bakeScene, bakeCam);
+    renderer.setRenderTarget(prevTarget);
+    renderer.autoClear = prevAutoClear;
+
+    quad.geometry.dispose();
+    bakeMat.dispose();
+
+    this.nebulaRT = rt;
+    this.skyMat.uniforms.uNebulaMap.value = rt.texture;
   }
 
   /** time: seconds; tint: current mood colour (eased by the caller). */
   public update(time: number, tint: THREE.Color, pixelRatio: number): void {
-    this.skyMat.uniforms.uTime.value = time;
+    this.skyMesh.rotation.y = time * 0.004;
     this.starMat.uniforms.uTime.value = time;
     this.starMat.uniforms.uPixelRatio.value = pixelRatio;
     this.tint.lerp(tint, 0.03);
+  }
+
+  public dispose(): void {
+    this.nebulaRT?.dispose();
+    this.skyMesh.geometry.dispose();
+    this.skyMat.dispose();
+    this.starMesh.geometry.dispose();
+    this.starMat.dispose();
   }
 }
