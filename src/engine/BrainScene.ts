@@ -27,6 +27,13 @@ import { createCinematicPass } from './CinematicPass';
 import { MicroWorld, type MicroContext, type MicroLabel } from './MicroWorld';
 import type { CascadeState } from './CascadeClock';
 import { MAX_HIGHLIGHTS, applyTissueShader, createTissueUniforms } from './TissueShader';
+import {
+  MriSlicePlane,
+  DEFAULT_SLICE_STATE,
+  computeSliceNormal,
+  computeSliceOffsetLocal,
+  type SliceState,
+} from './MriSlicePlane';
 import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '../data/neuroscience';
 
 export type ViewStyle = 'translucent' | 'split' | 'connectome' | 'cortex';
@@ -41,6 +48,10 @@ export interface SceneController {
   snapToGoal(): void;
   setShowLabels(show: boolean): void;
   setAtlasOverview?(on: boolean): void;
+  /** Toggle and configure the interactive 3D MRI cross-section plane. */
+  setSliceState?(state: SliceState): void;
+  /** Smoothly fly the camera straight onto the active MRI cross-section plane. */
+  alignCameraToSlice?(): void;
   setAutoRotate(enabled: boolean): void;
   setPlaying(playing: boolean): void;
   setSpeed(multiplier: number): void;
@@ -153,6 +164,10 @@ export class BrainScene implements SceneController {
   private readonly cranialNerves: { root: THREE.Group; material: THREE.MeshPhysicalMaterial };
   /** Procedural surgical-observatory studio HDR environment map for moist clearcoat realism. */
   private readonly envMap: THREE.Texture | null = null;
+  /** Interactive 7T MRI / Visible-Human cross-section engine synced with hardware clipping. */
+  private readonly mriSlice = new MriSlicePlane();
+  private readonly clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  private sliceState: SliceState = { ...DEFAULT_SLICE_STATE };
   private eyeOpacityGoal = 0.92;
   private showAtlasMap = false;
   private lastHemisphereOrderRightFront = true;
@@ -270,6 +285,7 @@ export class BrainScene implements SceneController {
     this.renderer.setSize(width, height, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
+    this.renderer.localClippingEnabled = true;
 
     // 2. Scene & Deep Midnight Observatory Atmosphere + Procedural Studio IBL Environment
     this.scene = new THREE.Scene();
@@ -409,16 +425,21 @@ export class BrainScene implements SceneController {
       uniforms: {
         uColor: { value: new THREE.Color('#7cc8f0') },
         uOpacity: { value: 0.38 },
+        uClipPlane: { value: new THREE.Vector4(0, -1, 0, 0) },
+        uClipEnabled: { value: 0.0 },
       },
       vertexShader: `
         varying vec3 vNormal;
         varying vec3 vViewPos;
         varying vec3 vColor;
         varying float vAbsX;
+        varying vec3 vWorldPos;
         void main() {
           vColor = color;
           vAbsX = abs(position.x);
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vec4 worldPos = modelMatrix * vec4(position, 1.0);
+          vWorldPos = worldPos.xyz;
+          vec4 mvPos = viewMatrix * worldPos;
           vViewPos = -mvPos.xyz;
           vNormal = normalize(normalMatrix * normal);
           gl_Position = projectionMatrix * mvPos;
@@ -427,11 +448,15 @@ export class BrainScene implements SceneController {
       fragmentShader: `
         uniform vec3 uColor;
         uniform float uOpacity;
+        uniform vec4 uClipPlane;
+        uniform float uClipEnabled;
         varying vec3 vNormal;
         varying vec3 vViewPos;
         varying vec3 vColor;
         varying float vAbsX;
+        varying vec3 vWorldPos;
         void main() {
+          if (uClipEnabled > 0.5 && dot(vWorldPos, uClipPlane.xyz) + uClipPlane.w < 0.0) discard;
           vec3 N = vNormal / max(length(vNormal), 1e-5);
           vec3 V = vViewPos / max(length(vViewPos), 1e-5);
           float fresnel = pow(max(1.0 - clamp(dot(N, V), 0.0, 1.0), 1e-4), 2.8);
@@ -586,7 +611,8 @@ export class BrainScene implements SceneController {
       this.leftHemiRim,
       this.rightHemiRim,
       this.leftCorticalGroup,
-      this.rightCorticalGroup
+      this.rightCorticalGroup,
+      this.mriSlice.root
     );
     this.scene.add(this.brainRoot);
 
@@ -977,6 +1003,69 @@ export class BrainScene implements SceneController {
     this.showAtlasMap = on;
   }
 
+  /** Applies or removes the shared hardware clipping plane across every 3D brain mesh. */
+  private applySliceClipping(): void {
+    const enabled = this.sliceState.enabled;
+    const planes = enabled ? [this.clipPlane] : [];
+    const sliceRoot = this.mriSlice.root;
+
+    this.brainRoot.traverse((obj) => {
+      if (obj === sliceRoot || obj.parent === sliceRoot) return;
+      if (obj.userData?.surfaceProxy) return;
+      const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!mat) return;
+      const list = Array.isArray(mat) ? mat : [mat];
+      for (const m of list) {
+        if (m instanceof THREE.ShaderMaterial) continue;
+        m.clippingPlanes = planes;
+      }
+    });
+
+    this.rimMat.uniforms.uClipEnabled.value = enabled ? 1.0 : 0.0;
+  }
+
+  /** Syncs the MRI cross-section cap and hardware clipping plane with brainRoot world matrix. */
+  private syncMriSlice(): void {
+    this.mriSlice.update(this.sliceState, this.brainRoot.matrixWorld, this.clipPlane);
+    if (this.sliceState.enabled) {
+      this.rimMat.uniforms.uClipPlane.value.set(
+        this.clipPlane.normal.x,
+        this.clipPlane.normal.y,
+        this.clipPlane.normal.z,
+        this.clipPlane.constant
+      );
+    }
+  }
+
+  public setSliceState(state: SliceState): void {
+    const wasEnabled = this.sliceState.enabled;
+    this.sliceState = { ...state };
+    if (state.enabled !== wasEnabled) {
+      this.applySliceClipping();
+    }
+    this.brainRoot.updateMatrixWorld();
+    this.syncMriSlice();
+  }
+
+  public alignCameraToSlice(): void {
+    if (!this.sliceState.enabled) return;
+    const viewNormal = computeSliceNormal(this.sliceState, new THREE.Vector3());
+    const unsignedNormal = computeSliceNormal({ ...this.sliceState, flipped: false }, new THREE.Vector3());
+    const offset = computeSliceOffsetLocal(this.sliceState);
+
+    const tx = unsignedNormal.x * offset * 0.28;
+    const ty = -0.10 + unsignedNormal.y * offset * 0.28;
+    const tz = unsignedNormal.z * offset * 0.28;
+
+    // Slight horizontal nudge when looking purely along ±Y so OrbitControls never hits polar gimbal lock
+    const poleBias = Math.abs(viewNormal.y) > 0.985 ? 0.08 : 0.0;
+    const dist = 3.85;
+    this.flyTo(
+      [tx + viewNormal.x * dist, ty + viewNormal.y * dist, tz + viewNormal.z * dist + poleBias],
+      [tx, ty, tz]
+    );
+  }
+
   public setCircuit(config: CircuitConfig): void {
     this.selectedRegionId = null;
     this.stageRegions = config.stageRegions;
@@ -986,6 +1075,7 @@ export class BrainScene implements SceneController {
     this.lastReportedStage = -1;
 
     this.pathways.setActiveCircuit(config);
+    if (this.sliceState.enabled) this.applySliceClipping();
 
     if (config.cameraPos && config.cameraTarget) {
       this.flyTo(config.cameraPos, config.cameraTarget);
@@ -1001,6 +1091,7 @@ export class BrainScene implements SceneController {
     this.activeRegionIds = new Set([regionId]);
     this.targetCoreColor = new THREE.Color(reg.color);
     this.pathways.setSelectedRegionOnly(regionId);
+    if (this.sliceState.enabled) this.applySliceClipping();
 
     this.flyTo(reg.cameraOffset, [
       reg.position[0] * 0.22,
@@ -1044,7 +1135,13 @@ export class BrainScene implements SceneController {
       this.camGoalTarget = null;
       this.controls.update();
     }
-    this.rightSplitProgress = this.viewStyle === 'split' ? 1 : 0;
+    this.rightSplitProgress = this.viewStyle === 'split' && !this.sliceState.enabled ? 1 : 0;
+    this.tissue.uRealism.value = this.realismGoal;
+    if (this.sliceState.enabled) {
+      this.brainRoot.position.y = 0;
+      this.brainRoot.updateMatrixWorld();
+      this.syncMriSlice();
+    }
   }
 
   public setShowLabels(show: boolean): void {
@@ -1358,7 +1455,8 @@ export class BrainScene implements SceneController {
       u.uBorderOpacity.value += (targetBorder - u.uBorderOpacity.value) * 0.10;
       u.uGlow.value += (targetGlow - u.uGlow.value) * 0.10;
       u.uPulse.value += (targetPulseVal - u.uPulse.value) * 0.10;
-      patch.mesh.visible = u.uFillOpacity.value > 0.004 || u.uBorderOpacity.value > 0.004 || atlasOn;
+      patch.mesh.visible =
+        !this.sliceState.enabled && (u.uFillOpacity.value > 0.004 || u.uBorderOpacity.value > 0.004 || atlasOn);
 
       const vb = patch.volumeBackMat.uniforms;
       const vf = patch.volumeFrontMat.uniforms;
@@ -1370,7 +1468,7 @@ export class BrainScene implements SceneController {
       vb.uPulse.value = u.uPulse.value;
       vf.uPulse.value = u.uPulse.value;
 
-      const volVisible = nextVol > 0.004;
+      const volVisible = !this.sliceState.enabled && nextVol > 0.004;
       patch.volumeBackMesh.visible = volVisible;
       patch.volumeFrontMesh.visible = volVisible;
     }
@@ -1579,15 +1677,19 @@ export class BrainScene implements SceneController {
     const elapsed = this.timer.getElapsed();
     this.adaptResolution(rawDt);
 
-    // Subtle living breath float
-    this.brainRoot.position.y = this.reducedMotion ? 0 : Math.sin(elapsed * 0.75) * 0.032;
+    // Subtle living breath float (stabilized at y = 0 during MRI slicing for diagnostic alignment)
+    if (this.sliceState.enabled) {
+      this.brainRoot.position.y += (0 - this.brainRoot.position.y) * 0.16;
+    } else {
+      this.brainRoot.position.y = this.reducedMotion ? 0 : Math.sin(elapsed * 0.75) * 0.032;
+    }
     if (!this.reducedMotion) this.ambientStars.rotation.y = elapsed * 0.01;
     const ambientTime = this.reducedMotion ? 0 : elapsed;
     this.cosmos.update(ambientTime, this.targetCoreColor, this.pixelRatio);
     this.cinematic.uniforms.uTime.value = ambientTime;
 
-    // Smooth hemisphere split-cutaway interpolation (keeping right cortical territory patches synced!)
-    const splitGoal = this.viewStyle === 'split' ? 1 : 0;
+    // Smooth hemisphere split-cutaway interpolation (closed to midline during MRI cross-section!)
+    const splitGoal = this.viewStyle === 'split' && !this.sliceState.enabled ? 1 : 0;
     this.rightSplitProgress += (splitGoal - this.rightSplitProgress) * 0.085;
     const splitOffset = this.rightSplitProgress * 1.48;
     const splitRot = this.rightSplitProgress * 0.16;
@@ -1694,6 +1796,7 @@ export class BrainScene implements SceneController {
     this.headLight.target.position.copy(this.controls.target);
     this.headLight.intensity = 0.25 + 1.25 * rl;
     this.brainRoot.updateMatrixWorld();
+    if (this.sliceState.enabled) this.syncMriSlice();
     this.updateProjectedLabels();
 
     this.composer.render();
@@ -1731,6 +1834,7 @@ export class BrainScene implements SceneController {
     this.canvas.removeEventListener('wheel', this.handleWheel);
     this.controls.dispose();
     this.timer.dispose();
+    this.mriSlice.dispose();
     this.envMap?.dispose();
     this.renderer.dispose();
   }

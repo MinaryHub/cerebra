@@ -12,6 +12,13 @@ import { BrainScene, type SafeArea, type SceneController, type ViewStyle } from 
 import { FallbackScene } from './engine/FallbackScene';
 import { parseLatencyMs, type CascadeState } from './engine/CascadeClock';
 import type { MicroContext, NtKind } from './engine/MicroWorld';
+import {
+  DEFAULT_SLICE_STATE,
+  formatSliceMm,
+  type MriContrast,
+  type SlicePreset,
+  type SliceState,
+} from './engine/MriSlicePlane';
 
 interface NtInfo {
   ko: string;
@@ -189,6 +196,10 @@ class CerebraApp {
       top: topBar.offsetTop + topBar.offsetHeight + 8,
       bottom: Math.min(h, dock.offsetTop - 8),
     };
+    const sliceDrawer = document.getElementById('slice-drawer');
+    if (this.sliceState.enabled && sliceDrawer && sliceDrawer.offsetHeight > 0) {
+      area.bottom = Math.min(area.bottom, sliceDrawer.offsetTop - 8);
+    }
     const tourBar = document.getElementById('tour-bar')!;
     if (this.tourIndex >= 0 && tourBar.offsetHeight > 0) {
       area.top = Math.max(area.top, tourBar.offsetTop + tourBar.offsetHeight + 8);
@@ -261,6 +272,39 @@ class CerebraApp {
       this.setMode('pathways');
     }
 
+    // Restore interactive MRI cross-section state from deep link if present
+    const sliceOn = params.get('slice') === '1';
+    const sp = params.get('sp') as SlicePreset | null;
+    const sm = params.get('sm') as MriContrast | null;
+    const sd = Number(params.get('sd'));
+    const saz = Number(params.get('saz'));
+    const sel = Number(params.get('sel'));
+    this.sliceState = {
+      ...DEFAULT_SLICE_STATE,
+      enabled: sliceOn,
+      preset: sp && ['axial', 'sagittal', 'coronal', 'oblique'].includes(sp) ? sp : DEFAULT_SLICE_STATE.preset,
+      contrast: sm && ['t1', 't2', 'cryo'].includes(sm) ? sm : DEFAULT_SLICE_STATE.contrast,
+      position: Number.isFinite(sd) && params.has('sd') ? Math.max(-0.92, Math.min(0.92, sd)) : DEFAULT_SLICE_STATE.position,
+      azimuth: Number.isFinite(saz) && params.has('saz') ? ((saz % 360) + 360) % 360 : DEFAULT_SLICE_STATE.azimuth,
+      elevation: Number.isFinite(sel) && params.has('sel') ? Math.max(-85, Math.min(85, sel)) : DEFAULT_SLICE_STATE.elevation,
+      flipped: params.get('sflip') === '1',
+    };
+    this.applySliceUI(false);
+    if (sliceOn) {
+      if (this.autoRotate) {
+        this.autoRotate = false;
+        const rotateBtn = document.getElementById('btn-autorotate');
+        rotateBtn?.classList.remove('active');
+        rotateBtn?.setAttribute('aria-pressed', 'false');
+        this.scene.setAutoRotate(false);
+      }
+      if (params.get('salign') === '1') {
+        this.scene.alignCameraToSlice?.();
+      } else {
+        this.flyToSliceOverview();
+      }
+    }
+
     const zoom = Number(params.get('zoom') ?? 0);
     if (zoom > 0) this.requestLevel(Math.min(2, zoom));
 
@@ -283,6 +327,17 @@ class CerebraApp {
     if (this.viewStyle !== 'translucent') params.set('view', this.viewStyle);
     if (this.lobes) params.set('lobes', '1');
     if (this.mode === 'emotions' && this.compareEmotionId) params.set('cmp', this.compareEmotionId);
+    if (this.sliceState.enabled) {
+      params.set('slice', '1');
+      if (this.sliceState.preset !== 'axial') params.set('sp', this.sliceState.preset);
+      params.set('sd', this.sliceState.position.toFixed(2));
+      if (this.sliceState.contrast !== 't1') params.set('sm', this.sliceState.contrast);
+      if (this.sliceState.flipped) params.set('sflip', '1');
+      if (this.sliceState.preset === 'oblique') {
+        params.set('saz', String(Math.round(this.sliceState.azimuth)));
+        params.set('sel', String(Math.round(this.sliceState.elevation)));
+      }
+    }
     if (this.level > 0) params.set('zoom', String(this.level));
     const hash = `#${params.toString()}`;
     if (hash !== window.location.hash) history.replaceState(null, '', hash);
@@ -309,6 +364,7 @@ class CerebraApp {
   }
 
   private atlasMap = false;
+  private sliceState: SliceState = { ...DEFAULT_SLICE_STATE };
 
   private setLobes(on: boolean): void {
     this.lobes = on;
@@ -326,6 +382,94 @@ class CerebraApp {
       btn.classList.toggle('active', on);
     }
     this.scene.setAtlasOverview?.(on);
+  }
+
+  /** Smooth 3/4 vantage that reveals both the 3D outer hemisphere and the crisp MRI cut plane. */
+  private flyToSliceOverview(): void {
+    const f = this.sliceState.flipped ? -1 : 1;
+    if (this.sliceState.preset === 'axial') {
+      this.scene.flyTo([0.9, 3.6 * f, 1.85], [0, -0.14, 0]);
+    } else if (this.sliceState.preset === 'sagittal') {
+      this.scene.flyTo([3.9 * f, 0.45, 0.85], [0, -0.14, 0]);
+    } else if (this.sliceState.preset === 'coronal') {
+      this.scene.flyTo([0.75, 0.45, 3.9 * f], [0, -0.14, 0]);
+    } else {
+      this.scene.alignCameraToSlice?.();
+    }
+  }
+
+  private applySliceUI(syncUrl = true): void {
+    const s = this.sliceState;
+    const btn = document.getElementById('btn-slice');
+    if (btn) {
+      btn.classList.toggle('active', s.enabled);
+      btn.setAttribute('aria-pressed', String(s.enabled));
+    }
+
+    const drawer = document.getElementById('slice-drawer');
+    if (drawer) drawer.classList.toggle('hidden', !s.enabled);
+    document.body.classList.toggle('slice-active', s.enabled);
+
+    document.querySelectorAll<HTMLButtonElement>('#slice-drawer [data-preset]').forEach((el) => {
+      const active = el.dataset.preset === s.preset;
+      el.classList.toggle('active', active);
+      el.setAttribute('aria-pressed', String(active));
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('#slice-drawer [data-contrast]').forEach((el) => {
+      const active = el.dataset.contrast === s.contrast;
+      el.classList.toggle('active', active);
+      el.setAttribute('aria-pressed', String(active));
+    });
+
+    const flipBtn = document.getElementById('btn-slice-flip');
+    if (flipBtn) {
+      flipBtn.classList.toggle('active', s.flipped);
+      flipBtn.setAttribute('aria-pressed', String(s.flipped));
+    }
+
+    const obliqueRow = document.getElementById('slice-oblique-row');
+    if (obliqueRow) obliqueRow.classList.toggle('hidden', s.preset !== 'oblique');
+
+    const posSlider = document.getElementById('slice-pos-slider') as HTMLInputElement | null;
+    if (posSlider) posSlider.value = s.position.toFixed(2);
+    const mmEl = document.getElementById('slice-pos-mm');
+    if (mmEl) mmEl.textContent = formatSliceMm(s);
+
+    const azSlider = document.getElementById('slice-az-slider') as HTMLInputElement | null;
+    if (azSlider) azSlider.value = String(Math.round(s.azimuth));
+    const azVal = document.getElementById('slice-az-val');
+    if (azVal) azVal.textContent = `${Math.round(s.azimuth)}°`;
+
+    const elSlider = document.getElementById('slice-el-slider') as HTMLInputElement | null;
+    if (elSlider) elSlider.value = String(Math.round(s.elevation));
+    const elVal = document.getElementById('slice-el-val');
+    if (elVal) {
+      const deg = Math.round(s.elevation);
+      elVal.textContent = `${deg > 0 ? '+' : ''}${deg}°`;
+    }
+
+    this.scene.setSliceState?.(s);
+    this.scene.relayout();
+    if (syncUrl) this.syncHash();
+  }
+
+  private setSliceEnabled(on: boolean): void {
+    this.sliceState.enabled = on;
+    if (on) {
+      // Pause auto-rotation for steady radiological reading (user can toggle 회전 back on anytime)
+      if (this.autoRotate) {
+        this.autoRotate = false;
+        const rotateBtn = document.getElementById('btn-autorotate');
+        rotateBtn?.classList.remove('active');
+        rotateBtn?.setAttribute('aria-pressed', 'false');
+        this.scene.setAutoRotate(false);
+      }
+      this.applySliceUI(true);
+      this.flyToSliceOverview();
+    } else {
+      this.applySliceUI(true);
+    }
   }
 
   /* =========================================================
@@ -469,7 +613,15 @@ class CerebraApp {
       } else {
         // Single-key shortcuts (also shown in each control's tooltip / aria-keyshortcuts)
         const views: Record<string, ViewStyle> = { '1': 'translucent', '2': 'split', '3': 'connectome', '4': 'cortex' };
-        const buttons: Record<string, string> = { l: 'btn-labels', a: 'btn-autorotate', r: 'btn-reset-cam', o: 'btn-lobes', m: 'btn-sound', t: 'btn-tour' };
+        const buttons: Record<string, string> = {
+          l: 'btn-labels',
+          a: 'btn-autorotate',
+          r: 'btn-reset-cam',
+          o: 'btn-lobes',
+          x: 'btn-slice',
+          m: 'btn-sound',
+          t: 'btn-tour',
+        };
         const key = e.key.toLowerCase();
         if (views[key]) this.setViewStyle(views[key]);
         else if (buttons[key]) document.getElementById(buttons[key])?.click();
@@ -497,6 +649,63 @@ class CerebraApp {
     // Cortical territory shape outlines toggle
     document.getElementById('btn-atlas')?.addEventListener('click', () => {
       this.setAtlasMap(!this.atlasMap);
+    });
+
+    // 7T MRI Cross-Section controls
+    document.getElementById('btn-slice')?.addEventListener('click', () => {
+      this.setSliceEnabled(!this.sliceState.enabled);
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('#slice-drawer [data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.preset as SlicePreset | undefined;
+        if (!preset) return;
+        this.sliceState.preset = preset;
+        // Pick an iconic default anatomical depth for each preset plane
+        if (preset === 'axial') this.sliceState.position = 0.08;
+        else if (preset === 'sagittal') this.sliceState.position = 0.0;
+        else if (preset === 'coronal') this.sliceState.position = 0.04;
+        else this.sliceState.position = 0.0;
+        this.applySliceUI(true);
+        this.flyToSliceOverview();
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('#slice-drawer [data-contrast]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const contrast = btn.dataset.contrast as MriContrast | undefined;
+        if (!contrast) return;
+        this.sliceState.contrast = contrast;
+        this.applySliceUI(true);
+      });
+    });
+
+    const slicePosSlider = document.getElementById('slice-pos-slider') as HTMLInputElement | null;
+    slicePosSlider?.addEventListener('input', () => {
+      this.sliceState.position = parseFloat(slicePosSlider.value);
+      this.applySliceUI(true);
+    });
+
+    const sliceAzSlider = document.getElementById('slice-az-slider') as HTMLInputElement | null;
+    sliceAzSlider?.addEventListener('input', () => {
+      this.sliceState.azimuth = parseFloat(sliceAzSlider.value);
+      this.applySliceUI(true);
+    });
+
+    const sliceElSlider = document.getElementById('slice-el-slider') as HTMLInputElement | null;
+    sliceElSlider?.addEventListener('input', () => {
+      this.sliceState.elevation = parseFloat(sliceElSlider.value);
+      this.applySliceUI(true);
+    });
+
+    document.getElementById('btn-slice-align')?.addEventListener('click', () => {
+      this.scene.alignCameraToSlice?.();
+    });
+
+    document.getElementById('btn-slice-flip')?.addEventListener('click', () => {
+      this.sliceState.flipped = !this.sliceState.flipped;
+      this.applySliceUI(true);
+      this.flyToSliceOverview();
     });
 
     // Magnification turret
