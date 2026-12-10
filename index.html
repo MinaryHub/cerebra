@@ -328,10 +328,13 @@
         </div>
       </footer>
 
-      <!-- Magnification turret: whole brain (10 cm) → gyrus slab (1 cm) → cortical column (1 mm) → single synapse (1 µm) -->
+      <!-- Magnification turret: whole brain (10 cm) → gyrus slab (1 cm) → cortical column (1 mm) → single neuron/BBB (100 µm) → single synapse (1 µm) -->
       <nav id="scale-ladder" class="scale-ladder" aria-label="관찰 배율">
-        <button type="button" class="ladder-step" data-level="3" aria-pressed="false" title="시냅스 수준으로 확대 (+)">
+        <button type="button" class="ladder-step" data-level="4" aria-pressed="false" title="시냅스 수준으로 확대 (+)">
           <span class="ladder-name">시냅스</span><span class="ladder-scale">1 µm</span>
+        </button>
+        <button type="button" class="ladder-step" data-level="3" aria-pressed="false" title="단일 뉴런 · 교세포 · 혈액뇌장벽 (+ / −)">
+          <span class="ladder-name">단일 뉴런</span><span class="ladder-scale">100 µm</span>
         </button>
         <button type="button" class="ladder-step" data-level="2" aria-pressed="false" title="피질 기둥 · 신경망 (+ / −)">
           <span class="ladder-name">피질 기둥</span><span class="ladder-scale">1 mm</span>
