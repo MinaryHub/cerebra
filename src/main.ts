@@ -306,7 +306,7 @@ class CerebraApp {
     }
 
     const zoom = Number(params.get('zoom') ?? 0);
-    if (zoom > 0) this.requestLevel(Math.min(4, zoom));
+    if (zoom > 0) this.requestLevel(Math.min(5, zoom));
 
     if (params.get('snap') === '1') {
       this.scene.snapToGoal();
@@ -1027,7 +1027,16 @@ class CerebraApp {
     }
     const regionName = (regionId && REGION_MAP.get(regionId)?.nameKo) || '대뇌 피질';
     return {
-      ctx: { regionId, regionName, primary, secondary, ntColor: nt.color, ionColor: nt.ionColor, ntKind: nt.kind },
+      ctx: {
+        regionId,
+        regionName,
+        primary,
+        secondary,
+        ntName: nt.ko,
+        ntColor: nt.color,
+        ionColor: nt.ionColor,
+        ntKind: nt.kind,
+      },
       nt,
       regionName,
       regionId,
@@ -1042,7 +1051,7 @@ class CerebraApp {
   }
 
   private requestLevel(level: number): void {
-    const next = Math.max(0, Math.min(4, level));
+    const next = Math.max(0, Math.min(5, level));
     if (next === this.level || document.body.classList.contains('no-webgl')) return;
     this.stopTour();
     this.scene.setLevel(next, this.microContext().ctx);
@@ -1191,7 +1200,7 @@ class CerebraApp {
           <button type="button" class="micro-nav" data-level="2">← 피질 기둥으로</button>
           <button type="button" class="micro-nav primary" data-level="4">시냅스로 확대 →</button>
         </div>`;
-    } else {
+    } else if (this.level === 4) {
       const k = nt.kind;
       const stages: [string, string, string][] = [
         ['활동전위 도착', '0 ms', '축삭을 따라 달려온 전기 신호가 시냅스 전 말단의 막을 탈분극시킵니다.'],
@@ -1238,8 +1247,8 @@ class CerebraApp {
           <div class="fact-note">시냅스 틈의 폭은 약 20 nm로, 머리카락 굵기의 4,000분의 1입니다. 신호가 이 틈을 건너는 데 걸리는 시간(시냅스 지연)은 약 0.5 ms입니다.</div>
         </div>
         <div class="micro-actions">
-          ${back}
           <button type="button" class="micro-nav" data-level="3">← 단일 뉴런으로</button>
+          <button type="button" class="micro-nav primary" data-level="5">분자 복합체로 확대 →</button>
         </div>`;
       this.microContent.querySelectorAll<HTMLButtonElement>('.syn-stage').forEach((b) => {
         b.addEventListener('click', () => {
@@ -1248,6 +1257,43 @@ class CerebraApp {
           this.handleSynapseStage(Number(b.dataset.i));
         });
       });
+    } else {
+      const receptorDetail =
+        nt.kind === 'inhibitory'
+          ? `억제성 <strong>GABA_A 5량체 수용체</strong>가 게피린(Gephyrin) 격자 위에 고정되어 Cl⁻ 이온을 빠르게 통과시키며 막을 과분극시킵니다.`
+          : nt.kind === 'metabotropic'
+            ? `신경조절물질(${nt.ko})이 <strong>7-막관통 GPCR</strong>에 결합하면 세포질 쪽 <strong>Gα 서브유닛</strong>이 분리·활주하여 2차 전령 신호탄(${nt.signal})을 증폭합니다.`
+            : `<strong>AMPA 수용체</strong>로 유입된 Na⁺가 시냅스 후 인지질 이중층을 탈분극시키면, <strong>NMDA 수용체</strong> 통로를 막고 있던 초록빛 <strong>Mg²⁺ 마개</strong>가 정전기적 반발로 튕겨 나가며 Ca²⁺가 쏟아져 들어옵니다(헤브 학습의 분자 동시성 검출기).`;
+
+      this.sheetTitle.textContent = `${nt.ko} 시냅스 분자 나노`;
+      this.sheetLive.textContent = '분자 복합체 · 약 10 nm (×10,000,000)';
+      this.microContent.innerHTML = `
+        <div class="insp-kicker-row">
+          <span class="insp-kicker" style="color:${nt.color}">MOLECULAR NANODOMAIN · ×10,000,000</span>
+          <span class="insp-metric">약 10 nm</span>
+        </div>
+        <div class="insp-title">${nt.ko} 시냅스 초미세 분자 기계</div>
+        <div class="insp-latin">Active-Zone SNARE Nanomachinery, Lipid Bilayer &amp; PSD-95 / CaMKII Lattice</div>
+        <p class="insp-desc">10 cm 대뇌 표면에서 <strong>1,000만 배</strong> 확대한 초저온 전자단층촬영(Cryo-ET) 수준의 분자 세계입니다. 개별 <strong>인지질 이중층 분자(친수성 머리·소수성 지방산 꼬리)</strong>로 이루어진 막 위에서 단백질 나노기계들이 원자적 정밀도로 맞물려 기억과 감각의 물리적 실체를 만들어 냅니다.</p>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>핵심 단백질 나노기계</span></div>
+          <ul class="micro-legend">
+            <li><span class="pin-dot" style="background:#7dd3fc"></span>인지질 이중층 · 40 nm 소포 — V-ATPase 회전 양성자 펌프와 VGLUT 수송체</li>
+            <li><span class="pin-dot" style="background:#f43f5e"></span>SNARE 4중 나선 · 시냅토태그민 — Ca²⁺ 결합 즉시 지퍼처럼 꼬이며 융합공 개방</li>
+            <li><span class="pin-dot" style="background:#f59e0b"></span>Ca_v2.1 채널 · RIM 테더 — 소포에서 ~15 nm 거리에 고정된 칼슘 나노도메인</li>
+            <li><span class="pin-dot" style="background:#cbd5e1"></span>뉴렉신–뉴롤리긴 교량 — 20 nm 시냅스 틈의 방출점과 수용체를 정밀 정렬</li>
+            <li><span class="pin-dot" style="background:#34d399"></span>수용체 개폐 · Mg²⁺ 블록 — 리간드 조개껍질(LBD) 닫힘과 채널 공극 확장</li>
+            <li><span class="pin-dot" style="background:#fbbf24"></span>PSD-95 · Shank · CaMKII 12량체 — Ca²⁺ 유입 시 꽃잎처럼 펼쳐지며 기억(LTP) 각인</li>
+          </ul>
+        </div>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>분자 동역학 메커니즘</span></div>
+          <div class="fact-note">${receptorDetail}</div>
+        </div>
+        <div class="micro-actions">
+          ${back}
+          <button type="button" class="micro-nav" data-level="4">← 시냅스(1 µm)로</button>
+        </div>`;
     }
     this.microContent.querySelectorAll<HTMLButtonElement>('.micro-nav').forEach((b) => {
       b.addEventListener('click', () => this.requestLevel(Number(b.dataset.level)));
