@@ -306,7 +306,7 @@ class CerebraApp {
     }
 
     const zoom = Number(params.get('zoom') ?? 0);
-    if (zoom > 0) this.requestLevel(Math.min(3, zoom));
+    if (zoom > 0) this.requestLevel(Math.min(4, zoom));
 
     if (params.get('snap') === '1') {
       this.scene.snapToGoal();
@@ -598,7 +598,7 @@ class CerebraApp {
       if (e.key === ' ') {
         e.preventDefault();
         this.setPlaying(!this.playing);
-      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && this.level === 3) {
+      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && this.level === 4) {
         e.preventDefault();
         this.stepSynapseStage(e.key === 'ArrowRight' ? 1 : -1);
       } else if (e.key === '+' || e.key === '=') {
@@ -1042,7 +1042,7 @@ class CerebraApp {
   }
 
   private requestLevel(level: number): void {
-    const next = Math.max(0, Math.min(3, level));
+    const next = Math.max(0, Math.min(4, level));
     if (next === this.level || document.body.classList.contains('no-webgl')) return;
     this.stopTour();
     this.scene.setLevel(next, this.microContext().ctx);
@@ -1150,7 +1150,46 @@ class CerebraApp {
         </div>
         <div class="micro-actions">
           <button type="button" class="micro-nav" data-level="1">← 이랑 단면으로</button>
-          <button type="button" class="micro-nav primary" data-level="3">시냅스로 확대 →</button>
+          <button type="button" class="micro-nav primary" data-level="3">단일 뉴런으로 확대 →</button>
+        </div>`;
+    } else if (this.level === 3) {
+      const unitNote =
+        regionId === 'm1'
+          ? '일차 운동 피질(M1)의 <strong>거대 Betz 피라미드 세포</strong>는 지름이 최대 100 µm에 이르는 뇌 최대 규모의 세포체와 두꺼운 피질척수로 수초 축삭을 지녀 초속 최대 100 m로 운동 명령을 전달합니다.'
+          : regionId === 'v1'
+            ? '일차 시각 피질(V1) 뉴런은 수상돌기 가시마다 시각 특징(방향·대비)을 선별하는 정교한 흥분성 시냅스 입력을 통합합니다.'
+            : regionId === 'hippocampus'
+              ? '해마 CA 피라미드 뉴런은 첨단·기저 수상돌기 가시에서 장기강화(LTP)를 일으켜 새로운 일화 기억을 각인합니다.'
+              : '수상돌기 가시에서 모인 시냅스 전위가 축삭기시부(AIS) 임계값을 넘으면 활동전위가 점화되어 랑비에 결절을 따라 도약전도되고, 성상교세포 Ca²⁺ 신호가 혈액뇌장벽 모세혈관의 적혈구 산소 공급을 가속합니다.';
+
+      this.sheetTitle.textContent = `${regionName} 단일 뉴런 · BBB`;
+      this.sheetLive.textContent = '단일 뉴런 · 교세포 · BBB · 약 100 µm';
+      this.microContent.innerHTML = `
+        <div class="insp-kicker-row">
+          <span class="insp-kicker">NEURO-GLIAL-VASCULAR UNIT · ×10,000</span>
+          <span class="insp-metric">약 100 µm</span>
+        </div>
+        <div class="insp-title">${regionName} 단일 뉴런 · 교세포 · 혈액뇌장벽</div>
+        <div class="insp-latin">Single Neuron, 3 CNS Glial Lineages, Nodes of Ranvier &amp; BBB Capillary</div>
+        <p class="insp-desc">피질 기둥 속 뉴런 하나와 그 뉴런을 살리고 지탱하는 <strong>신경-교세포-혈관 단위(Neurovascular Unit)</strong>를 10배 확대했습니다. 반투명 세포체 내부의 <strong>핵·인·니슬소체(조면소포체)·골지체·미토콘드리아</strong>부터 <strong>축삭기시부(AIS) 발화</strong>, <strong>희소돌기아교세포의 수초 형성과 랑비에 결절 도약전도</strong>, <strong>성상교세포 혈관종족·주위세포·내피 치밀이음부가 이루는 혈액뇌장벽(BBB)</strong>까지 실시간으로 맞물려 작동합니다.</p>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>세포 · 미세구조 가이드</span></div>
+          <ul class="micro-legend">
+            <li><span class="pin-dot" style="background:${ctx.primary}"></span>피라미드 뉴런 · 소기관 — 핵·인·니슬소체·골지체 및 수상돌기 가시</li>
+            <li><span class="pin-dot" style="background:#fbbf24"></span>축삭기시부(AIS) · 랑비에 결절 — 고밀도 Na⁺ 채널 발화 및 도약전도</li>
+            <li><span class="pin-dot" style="background:#c4b5fd"></span>희소돌기아교세포 — 여러 축삭 마디를 동시에 감싸 다층 수초 형성</li>
+            <li><span class="pin-dot" style="background:#2dd4bf"></span>성상교세포 · 혈관종족 — 삼자 시냅스와 모세혈관을 잇는 Ca²⁺ 파동</li>
+            <li><span class="pin-dot" style="background:#dc2626"></span>혈액뇌장벽(BBB) · 적혈구 — 치밀이음부 내피·주위세포와 양오목 적혈구</li>
+            <li><span class="pin-dot" style="background:#f472b6"></span>미세아교세포 — 돌기를 뻗어 시냅스 미세환경을 상시 면역 감시</li>
+          </ul>
+        </div>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>생리학 포인트</span></div>
+          <div class="fact-note">${unitNote}</div>
+        </div>
+        <div class="micro-actions">
+          <button type="button" class="micro-nav" data-level="2">← 피질 기둥으로</button>
+          <button type="button" class="micro-nav primary" data-level="4">시냅스로 확대 →</button>
         </div>`;
     } else {
       const k = nt.kind;
@@ -1200,7 +1239,7 @@ class CerebraApp {
         </div>
         <div class="micro-actions">
           ${back}
-          <button type="button" class="micro-nav" data-level="2">← 피질 기둥으로</button>
+          <button type="button" class="micro-nav" data-level="3">← 단일 뉴런으로</button>
         </div>`;
       this.microContent.querySelectorAll<HTMLButtonElement>('.syn-stage').forEach((b) => {
         b.addEventListener('click', () => {
@@ -1224,7 +1263,7 @@ class CerebraApp {
       if (idx === i) el.setAttribute('aria-current', 'step');
       else el.removeAttribute('aria-current');
     });
-    if (this.level === 3) {
+    if (this.level === 4) {
       const label = this.microContent.querySelectorAll<HTMLElement>('.syn-stage .stage-label')[i]?.textContent ?? '';
       this.sheetLive.textContent = `${i + 1}/6 · ${label.replace(/^\d+\.\s*/, '')}`;
     }

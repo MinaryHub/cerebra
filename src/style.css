@@ -1914,11 +1914,12 @@ body.no-webgl #btn-reset-cam {
     right: 10px;
     transform: none;
     padding: 4px;
+    gap: 3px;
   }
 
   .ladder-step {
-    width: 50px;
-    padding: 5px 2px;
+    width: 56px;
+    padding: 4px 2px;
   }
 
   .toast {

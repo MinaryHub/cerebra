@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CorticalSlabModel } from './CorticalSlab';
+import { NeurovascularUnitModel } from './NeurovascularUnit';
 
 /**
  * Microscopic levels below the whole-brain view ("powers of ten"):
@@ -12,13 +13,17 @@ import { CorticalSlabModel } from './CorticalSlab';
  *            nuclei, dendritic spines, myelinated axons & Nodes of Ranvier), multipolar inhibitory
  *            interneurons, 3D cortical capillary bed with BOLD flow, thalamocortical afferents,
  *            and region-adaptive cytoarchitecture (V1 Line of Gennari, M1 Giant Betz cells).
- *  level 3 — SynapseModel: a single ~1 µm tripartite chemical synapse replaying one transmission:
+ *  level 3 — NeurovascularUnitModel: a ~100 µm neuro-glial-vascular unit. Central pyramidal neuron
+ *            with visible nucleus/nucleolus/Nissl ER/Golgi/mitochondria, AIS ignition & Nodes of
+ *            Ranvier saltatory conduction, oligodendrocyte myelinating arms, astrocyte Ca²⁺ wave
+ *            to BBB perivascular endfeet, microglia surveillance, and cutaway capillary with RBCs.
+ *  level 4 — SynapseModel: a single ~1 µm tripartite chemical synapse replaying one transmission:
  *            action potential → voltage-gated Ca²⁺ rosette opening & influx → SNARE zippering &
  *            omega-pore vesicle fusion → cleft diffusion & pentameric receptor docking/opening →
  *            postsynaptic ion / 2nd-messenger cascade + EPSP wave down spine & dendrite →
  *            transporter reuptake, astrocyte clearance, & clathrin-coated vesicle endocytosis.
  *
- * All three are ordinary three.js scenes rendered by BrainScene's composer in place of the brain.
+ * All four are ordinary three.js scenes rendered by BrainScene's composer in place of the brain.
  */
 
 export type NtKind = 'excitatory' | 'inhibitory' | 'metabotropic';
@@ -1920,21 +1925,24 @@ export class SynapseModel {
   }
 }
 
-/** Lazily-built container for all three microscopic scale levels (1 cm → 1 mm → 1 µm). */
+/** Lazily-built container for all four microscopic scale levels (1 cm → 1 mm → 100 µm → 1 µm). */
 export class MicroWorld {
   public readonly slab: CorticalSlabModel;
   public readonly network: NeuronNetwork;
+  public readonly unit: NeurovascularUnitModel;
   public readonly synapse: SynapseModel;
 
   constructor(onSynapseStage: (i: number) => void) {
     this.slab = new CorticalSlabModel();
     this.network = new NeuronNetwork();
+    this.unit = new NeurovascularUnitModel();
     this.synapse = new SynapseModel(onSynapseStage);
   }
 
   public configure(ctx: MicroContext): void {
     this.slab.configure(ctx);
     this.network.configure(ctx);
+    this.unit.configure(ctx);
     this.synapse.configure(ctx);
   }
 }

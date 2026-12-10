@@ -59,7 +59,7 @@ export interface SceneController {
   setLobeColors(on: boolean): void;
   /** Drop idle motion (breathing float, dust drift, particle swirl) for prefers-reduced-motion. */
   setReducedMotion(reduce: boolean): void;
-  /** Zoom scale: 0 = whole brain (10 cm), 1 = cortical gyrus slab (1 cm), 2 = cortical microcircuit (1 mm), 3 = single synapse (1 µm). */
+  /** Zoom scale: 0 = whole brain (10 cm), 1 = gyrus slab (1 cm), 2 = cortical column (1 mm), 3 = single neuron & BBB unit (100 µm), 4 = single synapse (1 µm). */
   setLevel(level: number, ctx?: MicroContext): void;
   getLevel(): number;
   /** Update colours / neurotransmitter of the micro levels (e.g. after a new selection). */
@@ -795,7 +795,7 @@ export class BrainScene implements SceneController {
 
   /**
    * Scrolling further once the camera is at its zoom limit asks to change scale:
-   * past the closest distance → next level down (brain → slab → network → synapse);
+   * past the closest distance → next level down (brain → slab → column → neuron/BBB → synapse);
    * past the farthest distance → back up. Three notches (each within 2.5 s of the last) are required.
    */
   private handleWheel = (e: WheelEvent): void => {
@@ -806,7 +806,7 @@ export class BrainScene implements SceneController {
     const now = performance.now();
     if (now - this.wheelT > 2500) this.wheelAcc = 0; // generous: slow devices deliver notches far apart
     this.wheelT = now;
-    if (e.deltaY < 0 && atMin && this.level < 3) this.wheelAcc -= 1;
+    if (e.deltaY < 0 && atMin && this.level < 4) this.wheelAcc -= 1;
     else if (e.deltaY > 0 && atMax && this.level > 0) this.wheelAcc += 1;
     else {
       this.wheelAcc = 0;
@@ -1224,10 +1224,14 @@ export class BrainScene implements SceneController {
   public prewarmMicro(): void {
     if (this.micro) return;
     this.micro = new MicroWorld((i) => this.callbacks.onSynapseStage?.(i));
-    if (this.envMap) this.micro.slab.scene.environment = this.envMap;
+    if (this.envMap) {
+      this.micro.slab.scene.environment = this.envMap;
+      this.micro.unit.scene.environment = this.envMap;
+    }
     if (this.microCtx) this.micro.configure(this.microCtx);
     this.renderer.compile(this.micro.slab.scene, this.camera);
     this.renderer.compile(this.micro.network.scene, this.camera);
+    this.renderer.compile(this.micro.unit.scene, this.camera);
     this.renderer.compile(this.micro.synapse.scene, this.camera);
   }
 
@@ -1240,7 +1244,9 @@ export class BrainScene implements SceneController {
           ? this.micro.slab.labels()
           : this.level === 2
             ? this.micro.network.labels()
-            : this.micro.synapse.labels();
+            : this.level === 3
+              ? this.micro.unit.labels()
+              : this.micro.synapse.labels();
       this.ensureMicroLabels(this.microLabelData.length);
     }
   }
@@ -1255,7 +1261,7 @@ export class BrainScene implements SceneController {
    * camera dollies into place. The brain camera is saved and restored across the trip.
    */
   public setLevel(level: number, ctx?: MicroContext): void {
-    const next = Math.max(0, Math.min(3, Math.round(level)));
+    const next = Math.max(0, Math.min(4, Math.round(level)));
     if (ctx) this.microCtx = ctx;
     if (this.transitioning) {
       this.pendingLevel = { level: next, ctx }; // e.g. Escape pressed mid-transition: don't drop it
@@ -1264,7 +1270,10 @@ export class BrainScene implements SceneController {
     if (next === this.level) return;
     if (next > 0 && !this.micro) {
       this.micro = new MicroWorld((i) => this.callbacks.onSynapseStage?.(i)); // built on first use
-      if (this.envMap) this.micro.slab.scene.environment = this.envMap;
+      if (this.envMap) {
+        this.micro.slab.scene.environment = this.envMap;
+        this.micro.unit.scene.environment = this.envMap;
+      }
     }
     if (this.micro && this.microCtx) this.micro.configure(this.microCtx);
 
@@ -1296,7 +1305,8 @@ export class BrainScene implements SceneController {
   private static readonly LEVEL_VIEW: Record<number, { target: THREE.Vector3; dir: THREE.Vector3; dist: number; min: number; max: number }> = {
     1: { target: new THREE.Vector3(0.0, 0.25, 0.0), dir: new THREE.Vector3(0.76, 0.56, 0.86).normalize(), dist: 11.2, min: 4.2, max: 18.0 },
     2: { target: new THREE.Vector3(0, 0.6, 0), dir: new THREE.Vector3(0.55, 0.22, 1).normalize(), dist: 13, min: 4, max: 22 },
-    3: { target: new THREE.Vector3(0, 0.2, 0), dir: new THREE.Vector3(0.62, 0.32, 1).normalize(), dist: 8.6, min: 3, max: 14 },
+    3: { target: new THREE.Vector3(0.15, 0.15, 0.0), dir: new THREE.Vector3(0.42, 0.18, 0.92).normalize(), dist: 12.2, min: 4.2, max: 20.0 },
+    4: { target: new THREE.Vector3(0, 0.2, 0), dir: new THREE.Vector3(0.62, 0.32, 1).normalize(), dist: 8.6, min: 3, max: 14 },
   };
 
   private swapLevel(level: number, zoomIn: boolean): void {
@@ -1317,7 +1327,13 @@ export class BrainScene implements SceneController {
     } else {
       const micro = this.micro!;
       this.renderPass.scene =
-        level === 1 ? micro.slab.scene : level === 2 ? micro.network.scene : micro.synapse.scene;
+        level === 1
+          ? micro.slab.scene
+          : level === 2
+            ? micro.network.scene
+            : level === 3
+              ? micro.unit.scene
+              : micro.synapse.scene;
       const v = BrainScene.LEVEL_VIEW[level];
       this.controls.minDistance = v.min;
       this.controls.maxDistance = v.max * fit;
@@ -1325,11 +1341,17 @@ export class BrainScene implements SceneController {
       this.camera.position.copy(v.target).addScaledVector(v.dir, (zoomIn ? v.max * 1.45 : v.min * 0.55) * fit);
       this.camGoalPos = v.target.clone().addScaledVector(v.dir, v.dist * fit);
       this.camGoalTarget = v.target.clone();
-      this.bloomPass.strength = level === 1 ? 0.24 : level === 2 ? 0.44 : 0.40;
+      this.bloomPass.strength = level === 1 ? 0.24 : level === 2 ? 0.44 : level === 3 ? 0.32 : 0.40;
       this.labelElements.forEach((el) => el.classList.remove('visible'));
       this.labelsLayer.classList.add('micro');
       this.microLabelData =
-        level === 1 ? micro.slab.labels() : level === 2 ? micro.network.labels() : micro.synapse.labels();
+        level === 1
+          ? micro.slab.labels()
+          : level === 2
+            ? micro.network.labels()
+            : level === 3
+              ? micro.unit.labels()
+              : micro.synapse.labels();
       this.ensureMicroLabels(this.microLabelData.length);
     }
     this.callbacks.onLevelChange?.(level);
@@ -1783,6 +1805,7 @@ export class BrainScene implements SceneController {
       const motion = this.reducedMotion ? 0.2 : 1;
       if (this.level === 1) this.micro.slab.update(sdt, motion, this.pixelRatio);
       else if (this.level === 2) this.micro.network.update(sdt, motion, this.pixelRatio);
+      else if (this.level === 3) this.micro.unit.update(sdt, motion, this.pixelRatio);
       else this.micro.synapse.update(sdt, this.pixelRatio);
       this.updateMicroLabels();
       this.composer.render();
