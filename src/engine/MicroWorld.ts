@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CorticalSlabModel } from './CorticalSlab';
 import { NeurovascularUnitModel } from './NeurovascularUnit';
+import { SynapticNanodomainModel } from './SynapticNanodomain';
 
 /**
  * Microscopic levels below the whole-brain view ("powers of ten"):
@@ -22,8 +23,12 @@ import { NeurovascularUnitModel } from './NeurovascularUnit';
  *            omega-pore vesicle fusion → cleft diffusion & pentameric receptor docking/opening →
  *            postsynaptic ion / 2nd-messenger cascade + EPSP wave down spine & dendrite →
  *            transporter reuptake, astrocyte clearance, & clathrin-coated vesicle endocytosis.
+ *  level 5 — SynapticNanodomainModel: a ~10 nm molecular cryo-EM cutaway across the 20 nm cleft:
+ *            dual-leaflet phospholipid bilayers, rotary V-ATPase/VGLUT, 4-helix SNARE zippering +
+ *            Synaptotagmin-1, Ca_v2.1 + RIM tether, Neurexin–Neuroligin bridge, AMPA & Mg²⁺-gated
+ *            NMDA receptors, PSD-95/Shank/F-Actin scaffold, and blooming 12-mer CaMKII holoenzyme.
  *
- * All four are ordinary three.js scenes rendered by BrainScene's composer in place of the brain.
+ * All five are ordinary three.js scenes rendered by BrainScene's composer in place of the brain.
  */
 
 export type NtKind = 'excitatory' | 'inhibitory' | 'metabotropic';
@@ -35,6 +40,8 @@ export interface MicroContext {
   regionName: string;
   primary: string;
   secondary: string;
+  /** Korean neurotransmitter name (e.g. 글루탐산, GABA, 도파민, 아세틸콜린) for molecular labels. */
+  ntName?: string;
   /** Neurotransmitter colour, its postsynaptic ion / messenger colour and receptor kind. */
   ntColor: string;
   ionColor: string;
@@ -1925,18 +1932,20 @@ export class SynapseModel {
   }
 }
 
-/** Lazily-built container for all four microscopic scale levels (1 cm → 1 mm → 100 µm → 1 µm). */
+/** Lazily-built container for all five microscopic scale levels (1 cm → 1 mm → 100 µm → 1 µm → 10 nm). */
 export class MicroWorld {
   public readonly slab: CorticalSlabModel;
   public readonly network: NeuronNetwork;
   public readonly unit: NeurovascularUnitModel;
   public readonly synapse: SynapseModel;
+  public readonly nano: SynapticNanodomainModel;
 
   constructor(onSynapseStage: (i: number) => void) {
     this.slab = new CorticalSlabModel();
     this.network = new NeuronNetwork();
     this.unit = new NeurovascularUnitModel();
     this.synapse = new SynapseModel(onSynapseStage);
+    this.nano = new SynapticNanodomainModel();
   }
 
   public configure(ctx: MicroContext): void {
@@ -1944,5 +1953,6 @@ export class MicroWorld {
     this.network.configure(ctx);
     this.unit.configure(ctx);
     this.synapse.configure(ctx);
+    this.nano.configure(ctx);
   }
 }

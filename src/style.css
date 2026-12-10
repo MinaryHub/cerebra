@@ -1179,7 +1179,7 @@ input[type='range']:focus-visible {
 .ladder-step {
   position: relative;
   width: 66px;
-  padding: 6px 4px;
+  padding: 5px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;

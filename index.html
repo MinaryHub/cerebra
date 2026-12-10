@@ -328,9 +328,12 @@
         </div>
       </footer>
 
-      <!-- Magnification turret: whole brain (10 cm) → gyrus slab (1 cm) → cortical column (1 mm) → single neuron/BBB (100 µm) → single synapse (1 µm) -->
+      <!-- Magnification turret: whole brain (10 cm) → gyrus slab (1 cm) → cortical column (1 mm) → single neuron/BBB (100 µm) → synapse (1 µm) → molecular nanodomain (10 nm) -->
       <nav id="scale-ladder" class="scale-ladder" aria-label="관찰 배율">
-        <button type="button" class="ladder-step" data-level="4" aria-pressed="false" title="시냅스 수준으로 확대 (+)">
+        <button type="button" class="ladder-step" data-level="5" aria-pressed="false" title="시냅스 분자 나노 복합체로 확대 (+)">
+          <span class="ladder-name">분자 나노</span><span class="ladder-scale">10 nm</span>
+        </button>
+        <button type="button" class="ladder-step" data-level="4" aria-pressed="false" title="시냅스 수준 (+ / −)">
           <span class="ladder-name">시냅스</span><span class="ladder-scale">1 µm</span>
         </button>
         <button type="button" class="ladder-step" data-level="3" aria-pressed="false" title="단일 뉴런 · 교세포 · 혈액뇌장벽 (+ / −)">
@@ -377,7 +380,7 @@
 
       <!-- Subtle Hint Toast -->
       <div id="interaction-hint" class="interaction-hint">
-        드래그 회전 · 스크롤 확대 — 끝까지 확대하면 이랑·피질층·뉴런·시냅스까지 · 뇌 부위 클릭으로 상세 탐색
+        드래그 회전 · 스크롤 확대 — 끝까지 확대하면 이랑·뉴런·시냅스·10 nm 분자 복합체까지 · 뇌 부위 클릭으로 상세 탐색
       </div>
     </div>
 
