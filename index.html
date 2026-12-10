@@ -328,16 +328,19 @@
         </div>
       </footer>
 
-      <!-- Magnification turret: whole brain → cortical microcircuit → single synapse -->
+      <!-- Magnification turret: whole brain (10 cm) → gyrus slab (1 cm) → cortical column (1 mm) → single synapse (1 µm) -->
       <nav id="scale-ladder" class="scale-ladder" aria-label="관찰 배율">
-        <button type="button" class="ladder-step" data-level="2" aria-pressed="false" title="시냅스 수준으로 확대 (+)">
+        <button type="button" class="ladder-step" data-level="3" aria-pressed="false" title="시냅스 수준으로 확대 (+)">
           <span class="ladder-name">시냅스</span><span class="ladder-scale">1 µm</span>
         </button>
-        <button type="button" class="ladder-step" data-level="1" aria-pressed="false" title="신경망 수준 (+ / −)">
-          <span class="ladder-name">신경망</span><span class="ladder-scale">1 mm</span>
+        <button type="button" class="ladder-step" data-level="2" aria-pressed="false" title="피질 기둥 · 신경망 (+ / −)">
+          <span class="ladder-name">피질 기둥</span><span class="ladder-scale">1 mm</span>
+        </button>
+        <button type="button" class="ladder-step" data-level="1" aria-pressed="false" title="이랑 · 뇌막 · 6층 단면 (+ / −)">
+          <span class="ladder-name">이랑 단면</span><span class="ladder-scale">1 cm</span>
         </button>
         <button type="button" class="ladder-step" data-level="0" aria-pressed="true" title="뇌 전체 (−)">
-          <span class="ladder-name">뇌</span><span class="ladder-scale">10 cm</span>
+          <span class="ladder-name">뇌 전체</span><span class="ladder-scale">10 cm</span>
         </button>
       </nav>
 
@@ -371,7 +374,7 @@
 
       <!-- Subtle Hint Toast -->
       <div id="interaction-hint" class="interaction-hint">
-        드래그 회전 · 스크롤 확대 — 끝까지 확대하면 뉴런과 시냅스까지 · 뇌 부위 클릭으로 상세 탐색
+        드래그 회전 · 스크롤 확대 — 끝까지 확대하면 이랑·피질층·뉴런·시냅스까지 · 뇌 부위 클릭으로 상세 탐색
       </div>
     </div>
 

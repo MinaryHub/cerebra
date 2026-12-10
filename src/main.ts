@@ -306,7 +306,7 @@ class CerebraApp {
     }
 
     const zoom = Number(params.get('zoom') ?? 0);
-    if (zoom > 0) this.requestLevel(Math.min(2, zoom));
+    if (zoom > 0) this.requestLevel(Math.min(3, zoom));
 
     if (params.get('snap') === '1') {
       this.scene.snapToGoal();
@@ -598,7 +598,7 @@ class CerebraApp {
       if (e.key === ' ') {
         e.preventDefault();
         this.setPlaying(!this.playing);
-      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && this.level === 2) {
+      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && this.level === 3) {
         e.preventDefault();
         this.stepSynapseStage(e.key === 'ArrowRight' ? 1 : -1);
       } else if (e.key === '+' || e.key === '=') {
@@ -998,10 +998,10 @@ class CerebraApp {
   }
 
   /* =========================================================
-     MULTI-SCALE ZOOM: brain → neurons → synapse
+     MULTI-SCALE ZOOM: brain (10 cm) → gyrus slab (1 cm) → column (1 mm) → synapse (1 µm)
      ========================================================= */
   /** Region + neurotransmitter the micro levels should show for the current selection. */
-  private microContext(): { ctx: MicroContext; nt: NtInfo; regionName: string } {
+  private microContext(): { ctx: MicroContext; nt: NtInfo; regionName: string; regionId?: string } {
     let regionId: string | undefined;
     let nt: NtInfo = GLUTAMATE;
     let primary = '#38bdf8';
@@ -1027,9 +1027,10 @@ class CerebraApp {
     }
     const regionName = (regionId && REGION_MAP.get(regionId)?.nameKo) || '대뇌 피질';
     return {
-      ctx: { regionName, primary, secondary, ntColor: nt.color, ionColor: nt.ionColor, ntKind: nt.kind },
+      ctx: { regionId, regionName, primary, secondary, ntColor: nt.color, ionColor: nt.ionColor, ntKind: nt.kind },
       nt,
       regionName,
+      regionId,
     };
   }
 
@@ -1041,7 +1042,7 @@ class CerebraApp {
   }
 
   private requestLevel(level: number): void {
-    const next = Math.max(0, Math.min(2, level));
+    const next = Math.max(0, Math.min(3, level));
     if (next === this.level || document.body.classList.contains('no-webgl')) return;
     this.stopTour();
     this.scene.setLevel(next, this.microContext().ctx);
@@ -1068,26 +1069,74 @@ class CerebraApp {
   }
 
   private renderMicroPanel(): void {
-    const { nt, regionName } = this.microContext();
+    const { ctx, nt, regionName, regionId } = this.microContext();
     const back = `<button type="button" class="micro-nav" data-level="0">← 뇌 전체로</button>`;
     if (this.level === 1) {
-      this.sheetTitle.textContent = `${regionName}의 신경망`;
-      this.sheetLive.textContent = '신경망 · 약 1 mm';
+      const regionNote =
+        regionId === 'v1'
+          ? '일차 시각 피질(V1)의 제4층(Layer IV)에는 시상 외측슬상핵에서 들어온 유수 섬유가 가로로 빽빽하게 모여 맨눈으로도 보이는 하얀 띠인 <strong>겐나리 선(Line of Gennari)</strong>을 형성합니다.'
+          : regionId === 'm1'
+            ? '일차 운동 피질(M1)은 제4층이 얇은 무과립 피질이며, 제5층(Layer V)에 척수까지 축삭을 뻗는 <strong>거대 Betz 피라미드 세포</strong>가 뚜렷하게 발달해 있습니다.'
+            : regionId === 'hippocampus'
+              ? '해마는 6층 신피질과 달리 분자층·피라미드층·다형층의 <strong>3층 고피질(Allocortex)</strong> 구조를 이루어 기억 통합 회로를 형성합니다.'
+              : '인간 대뇌 신피질은 두께 약 2–4 mm의 6개 세포층(Layer I–VI)으로 이루어져 있으며, 그 아래 피질하 백질에서는 이웃 이랑을 잇는 곡선형 U-섬유 다발이 주행합니다.';
+
+      this.sheetTitle.textContent = `${regionName} 이랑 단면`;
+      this.sheetLive.textContent = '이랑 · 뇌막 · 6층 · 약 1 cm';
       this.microContent.innerHTML = `
         <div class="insp-kicker-row">
-          <span class="insp-kicker">MICROCIRCUIT · ×1,000</span>
+          <span class="insp-kicker">GYRUS &amp; MENINGES · ×100</span>
+          <span class="insp-metric">약 1 cm</span>
+        </div>
+        <div class="insp-title">${regionName} 이랑 · 뇌막 절편</div>
+        <div class="insp-latin">Meninges, Pial Vasculature &amp; 6-Layer Cortical Cutaway</div>
+        <p class="insp-desc">대뇌 표면의 <strong>경막(Dura)–지주막(Arachnoid)–연막(Pia)</strong> 3중 뇌막과 뇌척수액(CSF)이 채워진 지주막하 공간을 계단식으로 벗겨 내고, 이랑(Gyrus)과 고랑(Sulcus)을 가로지르는 6층 피질 단면을 입체로 열었습니다. 연막 표면 동맥에서 갈라진 관통 세동맥은 피질 제4층 모세혈관망으로 혈류를 공급합니다.</p>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>해부 구조 가이드</span></div>
+          <ul class="micro-legend">
+            <li><span class="pin-dot" style="background:#e6dccf"></span>경막 · 지주막 섬유주 — 뇌를 감싸는 3중 보호막과 CSF 완충 공간</li>
+            <li><span class="pin-dot" style="background:#d93842"></span>연막 동맥 · 관통 세동맥 — 혈관주위공간을 따라 피질로 혈류 공급</li>
+            <li><span class="pin-dot" style="background:#d4988a"></span>대뇌 피질 6층 (Layer I–VI) — 세포 밀도와 크기가 층별로 분화</li>
+            <li><span class="pin-dot" style="background:#f3e6da"></span>피질하 백질 (U-섬유) — 이웃 이랑을 연결하는 유수 축삭 다발</li>
+            <li><span class="pin-dot" style="background:${ctx.primary}"></span>절단면 부조 피질 기둥 — 아래 1 mm 신경망으로 바로 이어지는 영역</li>
+          </ul>
+        </div>
+        <div class="insp-section">
+          <div class="insp-section-title"><span>선택 영역 조직학 특징</span></div>
+          <div class="fact-note">${regionNote}</div>
+        </div>
+        <div class="micro-actions">
+          ${back}
+          <button type="button" class="micro-nav primary" data-level="2">피질 기둥으로 확대 →</button>
+        </div>`;
+    } else if (this.level === 2) {
+      const colNote =
+        regionId === 'v1'
+          ? '현재 V1 모드로 <strong>제4층 겐나리 선(황금빛 유수 띠)</strong>이 강조되어 있습니다. 시상 입력이 L4에 도착해 L2/3·L5로 수직 전파됩니다.'
+          : regionId === 'm1'
+            ? '현재 M1 모드로 <strong>제5층 거대 Betz 피라미드 세포</strong>의 세포체가 확대되어 표시됩니다.'
+            : regionId === 'hippocampus'
+              ? '해마 CA 피라미드 층의 밀집된 흥분성 회로와 억제성 조절 균형을 보여줍니다.'
+              : '시상에서 올라온 구심 축삭이 제4층으로 입력을 전달하고, L2/3 연합 뉴런과 L5 출력 피라미드 뉴런이 수직 기둥 회로를 이룹니다.';
+
+      this.sheetTitle.textContent = `${regionName}의 피질 기둥`;
+      this.sheetLive.textContent = '피질 기둥 · 약 1 mm';
+      this.microContent.innerHTML = `
+        <div class="insp-kicker-row">
+          <span class="insp-kicker">CORTICAL COLUMN · ×1,000</span>
           <span class="insp-metric">약 1 mm</span>
         </div>
-        <div class="insp-title">${regionName}의 신경망</div>
-        <div class="insp-latin">${this.microIsCortical() ? 'Cortical Microcircuit' : 'Neural Microcircuit (schematic)'}</div>
-        <p class="insp-desc">${this.microIsCortical() ? '피질의 기둥 하나를 확대했습니다.' : `${regionName}의 신경 조직을 모식적으로 확대했습니다.`} 층마다 자리 잡은 피라미드 뉴런의 축삭을 따라 활동전위가 달리고, 다른 뉴런의 수상돌기에 닿는 시냅스마다 신호가 건너갑니다. 흥분이 충분히 모인 뉴런은 다시 발화하고, 억제성 사이 뉴런은 흥분이 번지지 않도록 균형을 잡습니다.</p>
+        <div class="insp-title">${regionName}의 6층 피질 기둥</div>
+        <div class="insp-latin">${this.microIsCortical() ? '6-Layer Cortical Microcircuit & Capillary Bed' : 'Neural Microcircuit & Microvasculature'}</div>
+        <p class="insp-desc">${this.microIsCortical() ? '1 cm 이랑 절편 속 6층 피질 기둥 하나를 10배 더 확대했습니다.' : `${regionName}의 신경 조직과 미세혈관을 모식적으로 확대했습니다.`} ${colNote} 뉴런 활동이 높아질수록 주변 <strong>피질 모세혈관망</strong>의 산소화 혈류(BOLD)가 함께 빨라지는 신경혈관 결합이 일어납니다.</p>
         <div class="insp-section">
           <div class="insp-section-title"><span>화면 읽는 법</span></div>
           <ul class="micro-legend">
-            <li><span class="pin-dot" style="background:${this.microContext().ctx.primary}"></span>피라미드 뉴런 — 흥분성 (글루탐산)</li>
-            <li><span class="pin-dot" style="background:#b49cff"></span>사이 뉴런 — 억제성 (GABA)</li>
-            <li><span class="pin-dot" style="background:#ffffff"></span>축삭을 달리는 빛 — 활동전위 (초속 1–100 m)</li>
-            <li><span class="pin-dot" style="background:${this.microContext().ctx.secondary}"></span>축삭 끝의 점 — 시냅스, 신호가 건너가는 곳</li>
+            <li><span class="pin-dot" style="background:${ctx.primary}"></span>피라미드 뉴런 (L2/3 · L5 · L6) — 흥분성 (글루탐산)</li>
+            <li><span class="pin-dot" style="background:#b49cff"></span>사이 뉴런 — 억제성 (GABA) 균형 조절</li>
+            <li><span class="pin-dot" style="background:#f59e0b"></span>시상-피질 입력 축삭 (L4) — 백질에서 제4층으로 상승</li>
+            <li><span class="pin-dot" style="background:#ef4444"></span>피질 모세혈관망 — 발화 활동에 연동되는 산소화 혈류(BOLD)</li>
+            <li><span class="pin-dot" style="background:${ctx.secondary}"></span>축삭 끝의 점 · 랑비에 결절 — 도약 전도와 시냅스 전달</li>
           </ul>
         </div>
         <div class="insp-section">
@@ -1095,13 +1144,13 @@ class CerebraApp {
           <div class="chip-row">
             <span class="region-chip">뉴런 약 860억 개</span>
             <span class="region-chip">시냅스 약 100조 개</span>
-            <span class="region-chip">뉴런 1개당 시냅스 수천 개</span>
-            <span class="region-chip">피질 1 mm³ 안에 뉴런 약 5만 개</span>
+            <span class="region-chip">피질 1 mm³당 뉴런 ~5만 개</span>
+            <span class="region-chip">모세혈관 총연장 ~640 km</span>
           </div>
         </div>
         <div class="micro-actions">
-          ${back}
-          <button type="button" class="micro-nav primary" data-level="2">시냅스로 확대 →</button>
+          <button type="button" class="micro-nav" data-level="1">← 이랑 단면으로</button>
+          <button type="button" class="micro-nav primary" data-level="3">시냅스로 확대 →</button>
         </div>`;
     } else {
       const k = nt.kind;
@@ -1151,7 +1200,7 @@ class CerebraApp {
         </div>
         <div class="micro-actions">
           ${back}
-          <button type="button" class="micro-nav" data-level="1">← 신경망으로</button>
+          <button type="button" class="micro-nav" data-level="2">← 피질 기둥으로</button>
         </div>`;
       this.microContent.querySelectorAll<HTMLButtonElement>('.syn-stage').forEach((b) => {
         b.addEventListener('click', () => {
@@ -1175,7 +1224,7 @@ class CerebraApp {
       if (idx === i) el.setAttribute('aria-current', 'step');
       else el.removeAttribute('aria-current');
     });
-    if (this.level === 2) {
+    if (this.level === 3) {
       const label = this.microContent.querySelectorAll<HTMLElement>('.syn-stage .stage-label')[i]?.textContent ?? '';
       this.sheetLive.textContent = `${i + 1}/6 · ${label.replace(/^\d+\.\s*/, '')}`;
     }

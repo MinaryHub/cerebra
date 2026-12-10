@@ -1,25 +1,31 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { CorticalSlabModel } from './CorticalSlab';
 
 /**
  * Microscopic levels below the whole-brain view ("powers of ten"):
  *
- *  level 1 — NeuronNetwork: a ~1 mm cortical column. Sculpted pyramidal neurons (with cell nuclei,
- *            dendritic spines, myelinated axons & Nodes of Ranvier) and multipolar inhibitory
- *            interneurons. Travelling backpropagating dendritic waves, comet-tailed action
- *            potentials, saltatory flashes, and synaptic arrival shockwaves animate in real time.
- *  level 2 — SynapseModel: a single ~1 µm tripartite chemical synapse replaying one transmission:
+ *  level 1 — CorticalSlabModel: a ~1 cm gyral cutaway block with 3-layer meninges (Dura,
+ *            Arachnoid + CSF Trabeculae, Pia), penetrating arterioles, 6-layer cytoarchitecture,
+ *            subcortical white-matter U-fibers, and embedded relief micro-columns.
+ *  level 2 — NeuronNetwork: a ~1 mm 6-layer cortical column. Sculpted pyramidal neurons (with cell
+ *            nuclei, dendritic spines, myelinated axons & Nodes of Ranvier), multipolar inhibitory
+ *            interneurons, 3D cortical capillary bed with BOLD flow, thalamocortical afferents,
+ *            and region-adaptive cytoarchitecture (V1 Line of Gennari, M1 Giant Betz cells).
+ *  level 3 — SynapseModel: a single ~1 µm tripartite chemical synapse replaying one transmission:
  *            action potential → voltage-gated Ca²⁺ rosette opening & influx → SNARE zippering &
  *            omega-pore vesicle fusion → cleft diffusion & pentameric receptor docking/opening →
  *            postsynaptic ion / 2nd-messenger cascade + EPSP wave down spine & dendrite →
  *            transporter reuptake, astrocyte clearance, & clathrin-coated vesicle endocytosis.
  *
- * Both are ordinary three.js scenes rendered by BrainScene's composer in place of the brain.
+ * All three are ordinary three.js scenes rendered by BrainScene's composer in place of the brain.
  */
 
 export type NtKind = 'excitatory' | 'inhibitory' | 'metabotropic';
 
 export interface MicroContext {
+  /** Selected region ID (drives region-adaptive cytoarchitecture such as V1 Gennari / M1 Betz). */
+  regionId?: string;
   /** Region shown (for the column's character / colours). */
   regionName: string;
   primary: string;
@@ -306,6 +312,7 @@ export class NeuronNetwork {
   private readonly neurons: Neuron[] = [];
   private readonly pyrIndices: number[] = [];
   private readonly intIndices: number[] = [];
+  private readonly pyrYaws: number[] = [];
   private readonly dendriteMat: THREE.ShaderMaterial;
   private readonly axonMat: THREE.ShaderMaterial;
   private readonly pyrSomas: THREE.InstancedMesh;
@@ -314,6 +321,12 @@ export class NeuronNetwork {
   private readonly spines: THREE.InstancedMesh;
   private readonly myelin: THREE.InstancedMesh;
   private readonly ranvierNodes: THREE.InstancedMesh;
+  private readonly l4RingMat: THREE.MeshBasicMaterial;
+  private readonly gennariBandMat: THREE.MeshBasicMaterial;
+  private readonly thalamoMat: THREE.MeshBasicMaterial;
+  private readonly capCurves: THREE.CatmullRomCurve3[] = [];
+  private readonly capPulses: ParticleSet;
+  private readonly capPhase: Float32Array;
   private readonly halos: THREE.Sprite[] = [];
   private readonly boutons: THREE.InstancedMesh;
   private boutonFlash: Float32Array;
@@ -329,12 +342,17 @@ export class NeuronNetwork {
   private readonly tmpColor = new THREE.Color();
   private readonly tmpColor2 = new THREE.Color();
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+  private readonly tmpPt = new THREE.Vector3();
   private readonly tmpM = new THREE.Matrix4();
+  private readonly tmpQ = new THREE.Quaternion();
+  private readonly tmpS = new THREE.Vector3(1, 1, 1);
   private volley = 0;
   private elapsed = 0;
+  private regionId = '';
   private readonly rand = seeded(424242);
   private myelinLabelPos = new THREE.Vector3(0, -1, 0);
   private spineLabelPos = new THREE.Vector3(0, 2, 0);
+  private capLabelPos = new THREE.Vector3(2.8, 0.3, 1.3);
 
   constructor() {
     this.scene.add(backdrop('#0b1630', '#03050b'));
@@ -343,20 +361,44 @@ export class NeuronNetwork {
     const ringTex = ringTexture();
     const rand = this.rand;
 
-    // Subtle cortical layer horizon rings (L2/3, L5, L6 architectural context)
+    // Explicit 6-layer cortical laminar rings (L1, L2/3, L4, L5, L6, White Matter boundary)
     const layerMat = new THREE.MeshBasicMaterial({
-      color: '#4c73b0',
+      color: '#5b82bf',
       transparent: true,
-      opacity: 0.08,
+      opacity: 0.11,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    for (const ly of [3.5, 0.2, -2.7]) {
-      const lr = new THREE.Mesh(new THREE.RingGeometry(4.2, 4.26, 72), layerMat);
+    for (const ly of [4.35, 2.7, -1.15, -3.15, -4.3]) {
+      const lr = new THREE.Mesh(new THREE.RingGeometry(4.15, 4.22, 72), layerMat);
       lr.rotation.x = Math.PI / 2;
       lr.position.y = ly;
       this.scene.add(lr);
     }
+    // Dedicated Layer IV ring & myelinated horizontal band (highlights V1 Line of Gennari)
+    this.l4RingMat = new THREE.MeshBasicMaterial({
+      color: '#7dd3fc',
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const l4Ring = new THREE.Mesh(new THREE.RingGeometry(4.08, 4.24, 72), this.l4RingMat);
+    l4Ring.rotation.x = Math.PI / 2;
+    l4Ring.position.y = 0.85;
+    this.scene.add(l4Ring);
+
+    this.gennariBandMat = new THREE.MeshBasicMaterial({
+      color: '#fde68a',
+      transparent: true,
+      opacity: 0.04,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    const gennariBand = new THREE.Mesh(new THREE.CylinderGeometry(4.12, 4.12, 0.56, 64, 1, true), this.gennariBandMat);
+    gennariBand.position.y = 0.85;
+    this.scene.add(gennariBand);
 
     // --- Neurons: layered pyramidal cells (L2/3, L5, L6) + multipolar interneurons ---
     const disk = () => {
@@ -540,6 +582,7 @@ export class NeuronNetwork {
       sVec.set(1, 1, 1);
       m.compose(nrn.pos, q, sVec);
       if (nrn.kind === 'pyr') {
+        this.pyrYaws.push(yaw);
         this.pyrSomas.setMatrixAt(pi, m);
         this.pyrSomas.setColorAt(pi, this.whiteColor);
         pi++;
@@ -562,6 +605,106 @@ export class NeuronNetwork {
       this.halos.push(halo);
     });
     this.scene.add(this.pyrSomas, this.intSomas, this.nuclei);
+
+    // --- 3D Cortical Capillary Bed (Penetrating Arteriole → Layers III–V Microvascular Plexus → Venule) ---
+    const capGeos: THREE.BufferGeometry[] = [];
+    const arteriolePts = [
+      new THREE.Vector3(3.35, 4.95, 1.35),
+      new THREE.Vector3(3.15, 2.85, 1.25),
+      new THREE.Vector3(2.95, 0.95, 1.05),
+      new THREE.Vector3(2.78, -0.85, 0.92),
+      new THREE.Vector3(2.85, -2.95, 1.15),
+    ];
+    const venulePts = [
+      new THREE.Vector3(-3.35, 4.95, -1.25),
+      new THREE.Vector3(-3.08, 2.4, -1.15),
+      new THREE.Vector3(-2.88, 0.45, -1.05),
+      new THREE.Vector3(-2.75, -1.45, -0.95),
+      new THREE.Vector3(-2.95, -3.1, -1.1),
+    ];
+    const artCurve = new THREE.CatmullRomCurve3(arteriolePts);
+    const venCurve = new THREE.CatmullRomCurve3(venulePts);
+    capGeos.push(new THREE.TubeGeometry(artCurve, 28, 0.075, 8, false));
+    capGeos.push(new THREE.TubeGeometry(venCurve, 28, 0.088, 8, false));
+    this.capCurves.push(artCurve, venCurve);
+    this.capLabelPos.set(2.95, 0.95, 1.05);
+
+    const loopHeights = [2.15, 0.95, -0.35, -1.55];
+    loopHeights.forEach((ly, idx) => {
+      const side = idx % 2 === 0 ? 1 : -1;
+      const c = new THREE.CatmullRomCurve3([
+        artCurve.getPointAt(0.2 + idx * 0.2),
+        new THREE.Vector3(1.45, ly + 0.22 * side, 1.55 * side),
+        new THREE.Vector3(0.05, ly - 0.18 * side, 1.92 * side),
+        new THREE.Vector3(-1.55, ly + 0.14 * side, 0.85 * side),
+        venCurve.getPointAt(0.22 + idx * 0.2),
+      ]);
+      capGeos.push(new THREE.TubeGeometry(c, 26, 0.036, 6, false));
+      this.capCurves.push(c);
+    });
+    const capMerged = mergeGeometries(capGeos);
+    for (const g of capGeos) g.dispose();
+    const capMesh = new THREE.Mesh(
+      capMerged,
+      new THREE.MeshBasicMaterial({
+        color: '#b83b4a',
+        transparent: true,
+        opacity: 0.48,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    capMesh.frustumCulled = false;
+    this.scene.add(capMesh);
+
+    // Erythrocyte / BOLD oxygenated blood-flow pulses gliding along the cortical capillary bed
+    const capPulseCount = 48;
+    this.capPulses = new ParticleSet(capPulseCount, 0.34);
+    this.capPhase = new Float32Array(capPulseCount);
+    for (let i = 0; i < capPulseCount; i++) {
+      this.capPhase[i] = rand();
+      this.capPulses.alpha[i] = 0.78;
+    }
+    this.capPulses.setAllColor(new THREE.Color('#ff6b6b'));
+    this.scene.add(this.capPulses.points);
+
+    // --- Thalamocortical Ascending Input Axons (White Matter → Layer IV Afferent Arbors) ---
+    const thalGeos: THREE.BufferGeometry[] = [];
+    for (let t = 0; t < 6; t++) {
+      const ang = (t / 6) * Math.PI * 2 + 0.35;
+      const r0 = 1.15 + (t % 2) * 0.95;
+      const x0 = Math.cos(ang) * r0;
+      const z0 = Math.sin(ang) * r0;
+      const trunk = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(x0 * 1.12, -4.65, z0 * 1.12),
+        new THREE.Vector3(x0 * 0.92, -2.4, z0 * 0.92),
+        new THREE.Vector3(x0 * 1.05, -0.45, z0 * 1.05),
+        new THREE.Vector3(x0 * 0.88, 0.88, z0 * 0.88),
+      ]);
+      thalGeos.push(new THREE.TubeGeometry(trunk, 18, 0.022, 5, false));
+      // Horizontal terminal tuft spreading inside Layer IV
+      for (const sgn of [-1, 1]) {
+        const tipAng = ang + sgn * 0.7;
+        const tuft = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(x0 * 0.88, 0.88, z0 * 0.88),
+          new THREE.Vector3(x0 * 0.88 + Math.cos(tipAng) * 0.55, 0.96, z0 * 0.88 + Math.sin(tipAng) * 0.55),
+          new THREE.Vector3(x0 * 0.88 + Math.cos(tipAng) * 1.05, 0.82 + sgn * 0.12, z0 * 0.88 + Math.sin(tipAng) * 1.05),
+        ]);
+        thalGeos.push(new THREE.TubeGeometry(tuft, 8, 0.013, 4, false));
+      }
+    }
+    const thalMerged = mergeGeometries(thalGeos);
+    for (const g of thalGeos) g.dispose();
+    this.thalamoMat = new THREE.MeshBasicMaterial({
+      color: '#f59e0b',
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const thalamoMesh = new THREE.Mesh(thalMerged, this.thalamoMat);
+    thalamoMesh.frustumCulled = false;
+    this.scene.add(thalamoMesh);
 
     // --- Synaptic boutons at every connection end ---
     this.boutons = new THREE.InstancedMesh(
@@ -733,6 +876,7 @@ export class NeuronNetwork {
   }
 
   public configure(ctx: MicroContext): void {
+    this.regionId = ctx.regionId ?? '';
     this.primary.set(ctx.primary);
     this.secondary.set(ctx.secondary);
     for (const mat of [this.dendriteMat, this.axonMat]) {
@@ -742,6 +886,28 @@ export class NeuronNetwork {
       this.neurons.forEach((n, i) => (kinds[i] = n.kind === 'int' ? 1 : 0));
     }
     (this.spines.material as THREE.MeshBasicMaterial).color.copy(this.primary).lerp(this.whiteColor, 0.3);
+
+    // Region-adaptive cortical micro-anatomy (V1 Line of Gennari, M1 Giant Betz cells, Hippocampus CA)
+    const isV1 = this.regionId === 'v1';
+    const isM1 = this.regionId === 'm1';
+    const isHippo = this.regionId === 'hippocampus';
+
+    this.l4RingMat.color.set(isV1 ? '#fde68a' : isHippo ? '#fbbf24' : '#7dd3fc');
+    this.l4RingMat.opacity = isV1 ? 0.42 : isM1 ? 0.11 : 0.22;
+    this.gennariBandMat.color.set(isV1 ? '#fef08a' : isHippo ? '#f59e0b' : '#7dd3fc');
+    this.gennariBandMat.opacity = isV1 ? 0.18 : isHippo ? 0.08 : isM1 ? 0.015 : 0.035;
+
+    // Rescale Layer V pyramidal somata for M1 Giant Betz cells (1.44×) or Hippocampus CA band (1.14×)
+    for (let pi = 0; pi < this.pyrIndices.length; pi++) {
+      const nrn = this.neurons[this.pyrIndices[pi]];
+      const isL5 = nrn.pos.y >= -1.7 && nrn.pos.y <= 0.5;
+      const sc = isM1 && isL5 ? 1.44 : isHippo && isL5 ? 1.16 : 1.0;
+      this.tmpQ.setFromAxisAngle(this.tmpUp, this.pyrYaws[pi]);
+      this.tmpS.set(sc, sc, sc);
+      this.tmpM.compose(nrn.pos, this.tmpQ, this.tmpS);
+      this.pyrSomas.setMatrixAt(pi, this.tmpM);
+    }
+    this.pyrSomas.instanceMatrix.needsUpdate = true;
   }
 
   private acquireSprite(): THREE.Sprite | null {
@@ -803,14 +969,17 @@ export class NeuronNetwork {
         if (this.neurons[i].refractory <= 0) this.fire(i);
       }
     }
+    let avgAct = 0;
     this.neurons.forEach((n, i) => {
       n.act *= Math.exp(-dt * 2.5);
       n.waveT = Math.min(2.0, n.waveT + dt * 2.1);
       n.v *= Math.exp(-dt * 1.8);
       n.refractory -= dt;
+      avgAct += n.act;
       const rate = n.kind === 'pyr' ? 0.11 : 0.17;
       if (n.refractory <= 0 && rand() < rate * dt) this.fire(i);
     });
+    avgAct /= Math.max(1, this.neurons.length);
 
     // Action potentials travelling down axons with comet tails & saltatory Node-of-Ranvier boosts
     for (let k = this.pulses.length - 1; k >= 0; k--) {
@@ -904,8 +1073,21 @@ export class NeuronNetwork {
     }
     this.boutons.instanceColor!.needsUpdate = true;
 
-    // Subtle breath pulse on Nodes of Ranvier
+    // Subtle breath pulse on Nodes of Ranvier & thalamocortical afferents
     (this.ranvierNodes.material as THREE.MeshBasicMaterial).opacity = 0.58 + 0.22 * Math.sin(this.elapsed * 2.2);
+    this.thalamoMat.opacity = 0.18 + 0.14 * Math.max(0, Math.sin(this.elapsed * 2.8)) + avgAct * 0.18;
+
+    // Neurovascular coupling: erythrocyte / BOLD oxygen pulses flow faster when firing rises
+    const flowRate = (0.16 + avgAct * 0.42) * (0.35 + 0.65 * motion);
+    const nCurves = this.capCurves.length;
+    for (let i = 0; i < this.capPulses.count; i++) {
+      const cIdx = i % nCurves;
+      const u = (this.capPhase[i] + this.elapsed * flowRate) % 1;
+      this.capCurves[cIdx].getPointAt(u, this.tmpPt);
+      this.capPulses.pos.set([this.tmpPt.x, this.tmpPt.y, this.tmpPt.z], i * 3);
+      this.capPulses.alpha[i] = Math.sin(u * Math.PI) * (0.55 + avgAct * 0.45);
+    }
+    this.capPulses.commit(pixelRatio);
 
     // Drifting extracellular haze
     for (let i = 0; i < this.haze.count; i++) {
@@ -916,21 +1098,30 @@ export class NeuronNetwork {
   }
 
   public labels(): MicroLabel[] {
-    const pyr = this.neurons.find((n) => n.kind === 'pyr' && n.pos.y > 2)!;
+    const pyrL23 = this.neurons.find((n) => n.kind === 'pyr' && n.pos.y > 2)!;
+    const pyrL5 = this.neurons.find((n) => n.kind === 'pyr' && n.pos.y >= -1.6 && n.pos.y <= 0.2) ?? this.neurons[20];
     const int = this.neurons.find((n) => n.kind === 'int')!;
-    const axon = this.neurons[20].outs[0].curve.getPointAt(0.45);
+    const l4Text =
+      this.regionId === 'v1'
+        ? 'L4 겐나리 선 (시상 입력층)'
+        : this.regionId === 'hippocampus'
+          ? 'CA 피라미드 층'
+          : 'L4 시상 입력층';
+    const l5Text = this.regionId === 'm1' ? 'L5 거대 Betz 세포 (운동 출력)' : 'L5 출력 피라미드';
     return [
-      { text: '피라미드 뉴런 (흥분성)', position: pyr.pos.clone() },
+      { text: 'L2/3 피라미드 뉴런 (흥분성)', position: pyrL23.pos.clone() },
+      { text: l4Text, position: new THREE.Vector3(-3.2, 0.85, 2.2) },
+      { text: l5Text, position: pyrL5.pos.clone() },
+      { text: '피질 모세혈관망 (BOLD)', position: this.capLabelPos.clone() },
       { text: '사이 뉴런 (억제성)', position: int.pos.clone() },
       { text: '수초 · 랑비에 결절', position: this.myelinLabelPos.clone() },
       { text: '수상돌기 가시', position: this.spineLabelPos.clone() },
-      { text: '축삭', position: axon },
     ];
   }
 }
 
 /* =====================================================================
-   Level 2 — Tripartite Chemical Synapse (~1 µm)
+   Level 3 — Tripartite Chemical Synapse (~1 µm)
    ===================================================================== */
 
 /** Phospholipid bilayer membrane shader with NaN-safe Fresnel, subtle micro-shimmer, and dual depolarization waves. */
@@ -1729,17 +1920,20 @@ export class SynapseModel {
   }
 }
 
-/** Lazily-built container for both micro levels. */
+/** Lazily-built container for all three microscopic scale levels (1 cm → 1 mm → 1 µm). */
 export class MicroWorld {
+  public readonly slab: CorticalSlabModel;
   public readonly network: NeuronNetwork;
   public readonly synapse: SynapseModel;
 
   constructor(onSynapseStage: (i: number) => void) {
+    this.slab = new CorticalSlabModel();
     this.network = new NeuronNetwork();
     this.synapse = new SynapseModel(onSynapseStage);
   }
 
   public configure(ctx: MicroContext): void {
+    this.slab.configure(ctx);
     this.network.configure(ctx);
     this.synapse.configure(ctx);
   }
