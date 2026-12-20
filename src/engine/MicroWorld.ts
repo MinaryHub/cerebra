@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { CorticalSlabModel } from './CorticalSlab';
 import { NeurovascularUnitModel } from './NeurovascularUnit';
 import { SynapticNanodomainModel } from './SynapticNanodomain';
+import { DnaChromatinModel } from './DnaChromatin';
 
 /**
  * Microscopic levels below the whole-brain view ("powers of ten"):
@@ -27,8 +28,12 @@ import { SynapticNanodomainModel } from './SynapticNanodomain';
  *            dual-leaflet phospholipid bilayers, rotary V-ATPase/VGLUT, 4-helix SNARE zippering +
  *            Synaptotagmin-1, Ca_v2.1 + RIM tether, Neurexin–Neuroligin bridge, AMPA & Mg²⁺-gated
  *            NMDA receptors, PSD-95/Shank/F-Actin scaffold, and blooming 12-mer CaMKII holoenzyme.
+ *  level 6 — DnaChromatinModel: a ~2 nm genomic B-DNA double helix & histone octamer nucleosome
+ *            inside the neuron nucleus: PO₄³⁻ phosphates, pentagonal 2'-deoxyribose sugars, 5'↔3'
+ *            antiparallel strands, A=T (2 H-bonds) & G≡C (3 H-bonds) purine/pyrimidine base pairs,
+ *            true 2.2 nm Major & 1.2 nm Minor Grooves, acetylated histone tails, and p-CREB + mRNA.
  *
- * All five are ordinary three.js scenes rendered by BrainScene's composer in place of the brain.
+ * All six are ordinary three.js scenes rendered by BrainScene's composer in place of the brain.
  */
 
 export type NtKind = 'excitatory' | 'inhibitory' | 'metabotropic';
@@ -51,6 +56,14 @@ export interface MicroContext {
 export interface MicroLabel {
   text: string;
   position: THREE.Vector3;
+}
+
+/** Interactive 3D zoom-target portal pin anchoring a sub-structure to a deeper magnification level. */
+export interface MicroPortal {
+  text: string;
+  targetLevel: number;
+  position: THREE.Vector3;
+  diveTarget: THREE.Vector3;
 }
 
 /** Synaptic transmission timeline (seconds within one replay cycle). */
@@ -1130,6 +1143,15 @@ export class NeuronNetwork {
       { text: '수상돌기 가시', position: this.spineLabelPos.clone() },
     ];
   }
+
+  /** Central pyramidal neuron anchor used as the 3D zoom-target portal into Level 3 (100 µm). */
+  public heroPortalPos(): THREE.Vector3 {
+    const hero =
+      this.neurons.find(
+        (n) => n.kind === 'pyr' && n.pos.y > 0.3 && n.pos.y < 2.2 && Math.hypot(n.pos.x, n.pos.z) < 2.4
+      ) ?? this.neurons[6];
+    return hero.pos.clone();
+  }
 }
 
 /* =====================================================================
@@ -1932,13 +1954,14 @@ export class SynapseModel {
   }
 }
 
-/** Lazily-built container for all five microscopic scale levels (1 cm → 1 mm → 100 µm → 1 µm → 10 nm). */
+/** Lazily-built container for all six microscopic scale levels (1 cm → 1 mm → 100 µm → 1 µm → 10 nm → 2 nm). */
 export class MicroWorld {
   public readonly slab: CorticalSlabModel;
   public readonly network: NeuronNetwork;
   public readonly unit: NeurovascularUnitModel;
   public readonly synapse: SynapseModel;
   public readonly nano: SynapticNanodomainModel;
+  public readonly dna: DnaChromatinModel;
 
   constructor(onSynapseStage: (i: number) => void) {
     this.slab = new CorticalSlabModel();
@@ -1946,6 +1969,7 @@ export class MicroWorld {
     this.unit = new NeurovascularUnitModel();
     this.synapse = new SynapseModel(onSynapseStage);
     this.nano = new SynapticNanodomainModel();
+    this.dna = new DnaChromatinModel();
   }
 
   public configure(ctx: MicroContext): void {
@@ -1954,5 +1978,68 @@ export class MicroWorld {
     this.unit.configure(ctx);
     this.synapse.configure(ctx);
     this.nano.configure(ctx);
+    this.dna.configure(ctx);
+  }
+
+  /** Returns interactive 3D zoom-target portal pins showing *which part* of `level` zooms into deeper scales. */
+  public portals(level: number): MicroPortal[] {
+    if (level === 1) {
+      return [
+        {
+          text: '이 부조 영역 확대 → 6층 피질 기둥 (1 mm)',
+          targetLevel: 2,
+          position: new THREE.Vector3(2.05, 0.72, 2.66),
+          diveTarget: new THREE.Vector3(2.05, 0.35, 2.65),
+        },
+      ];
+    }
+    if (level === 2) {
+      const hp = this.network.heroPortalPos();
+      return [
+        {
+          text: '이 뉴런 확대 → 단일 뉴런 · BBB (100 µm)',
+          targetLevel: 3,
+          position: hp.clone().add(new THREE.Vector3(0, 0.42, 0)),
+          diveTarget: hp,
+        },
+      ];
+    }
+    if (level === 3) {
+      return [
+        {
+          text: '가시 끝 확대 → 화학 시냅스 (1 µm)',
+          targetLevel: 4,
+          position: new THREE.Vector3(0.45, 2.52, 0.52),
+          diveTarget: new THREE.Vector3(0.32, 2.25, 0.38),
+        },
+        {
+          text: '세포핵 내부 확대 → 유전체 B-DNA (2 nm)',
+          targetLevel: 6,
+          position: new THREE.Vector3(-0.45, 0.25, 0.55),
+          diveTarget: new THREE.Vector3(-0.45, 0.57, 0.0),
+        },
+      ];
+    }
+    if (level === 4) {
+      return [
+        {
+          text: '시냅스 틈 확대 → 분자 나노기계 (10 nm)',
+          targetLevel: 5,
+          position: new THREE.Vector3(-0.15, -0.36, 0.95),
+          diveTarget: new THREE.Vector3(0.0, -0.38, 0.35),
+        },
+      ];
+    }
+    if (level === 5) {
+      return [
+        {
+          text: '기억 신호 추적 → 세포핵 B-DNA (2 nm)',
+          targetLevel: 6,
+          position: new THREE.Vector3(0.92, -3.28, 0.35),
+          diveTarget: new THREE.Vector3(0.92, -2.18, 0.26),
+        },
+      ];
+    }
+    return [];
   }
 }

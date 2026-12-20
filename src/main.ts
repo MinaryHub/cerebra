@@ -159,7 +159,7 @@ class CerebraApp {
           onStageChange,
           onTimeline,
           getSafeArea: () => this.computeSafeArea(),
-          onLevelChange: (level) => this.handleLevelChange(level),
+          onLevelChange: (level, prevLevel) => this.handleLevelChange(level, prevLevel),
           onSynapseStage: (i) => this.handleSynapseStage(i),
           onRequestLevel: (level) => this.requestLevel(level),
         });
@@ -203,6 +203,10 @@ class CerebraApp {
     const tourBar = document.getElementById('tour-bar')!;
     if (this.tourIndex >= 0 && tourBar.offsetHeight > 0) {
       area.top = Math.max(area.top, tourBar.offsetTop + tourBar.offsetHeight + 8);
+    }
+    const contextHud = document.getElementById('scale-context-hud');
+    if (this.level > 0 && contextHud && contextHud.offsetHeight > 0) {
+      area.top = Math.max(area.top, contextHud.offsetTop + contextHud.offsetHeight + 8);
     }
     if (document.body.classList.contains('immersive-mode')) return area;
 
@@ -306,7 +310,7 @@ class CerebraApp {
     }
 
     const zoom = Number(params.get('zoom') ?? 0);
-    if (zoom > 0) this.requestLevel(Math.min(5, zoom));
+    if (zoom > 0) this.requestLevel(Math.min(6, zoom));
 
     if (params.get('snap') === '1') {
       this.scene.snapToGoal();
@@ -1050,14 +1054,144 @@ class CerebraApp {
     return !r || r.category === 'cortex';
   }
 
+  private transitionCardTimer = 0;
+
+  private scaleMeta(): {
+    short: string;
+    scale: string;
+    mag: string;
+    title: string;
+    originHtml: string;
+    desc: string;
+  }[] {
+    const { regionName, nt } = this.microContext();
+    return [
+      {
+        short: '뇌 전체 10cm',
+        scale: '10 cm',
+        mag: '×1',
+        title: `${regionName} · 전체 뇌 아틀라스`,
+        originHtml: `전체 뇌 관찰 중 — 선택한 부위의 <strong>⊕ 마커</strong>를 클릭하면 해당 이랑 단면으로 바로 확대됩니다.`,
+        desc: '대뇌 반구·변연계·소뇌와 신경 경로 전체를 조망하는 기준 배율로 복귀했습니다.',
+      },
+      {
+        short: '이랑 1cm',
+        scale: '1 cm',
+        mag: '×100',
+        title: `${regionName} 이랑 · 3중 뇌막 · 6층 피질 절편`,
+        originHtml: `확대 위치: <strong>${regionName}</strong> 표면 이랑(Gyrus)과 3중 뇌막을 절개한 1 cm 조직 단면`,
+        desc: `${regionName} 표면을 감싸는 경막·지주막·연막 아래 6층 회백질과 백질 U-섬유 내부로 들어왔습니다.`,
+      },
+      {
+        short: '기둥 1mm',
+        scale: '1 mm',
+        mag: '×1,000',
+        title: `${regionName} 6층 피질 미세회로 기둥`,
+        originHtml: `확대 위치: <strong>${regionName}</strong> 이랑 절단면 속 <strong>수직 피질 기둥(L1–L6) 1개</strong>와 모세혈관망`,
+        desc: '1 cm 이랑 단면의 앞쪽 부조 피질 기둥 하나를 확대해 6개 세포층 신경망과 혈류(BOLD)를 관찰합니다.',
+      },
+      {
+        short: '뉴런 100µm',
+        scale: '100 µm',
+        mag: '×10,000',
+        title: `${regionName} 단일 피라미드 뉴런 · 교세포 · BBB`,
+        originHtml: `확대 위치: <strong>${regionName}</strong> 피질 기둥 제5층의 <strong>단일 뉴런(세포핵·가시)</strong>과 혈액뇌장벽`,
+        desc: '피질 기둥 속 뉴런 1개와 3종 교세포·모세혈관 단위입니다. 수상돌기 가시(→1 µm) 또는 세포핵(→2 nm DNA)을 확대할 수 있습니다.',
+      },
+      {
+        short: '시냅스 1µm',
+        scale: '1 µm',
+        mag: '×100,000',
+        title: `${regionName} 삼자 화학 시냅스 (${nt.ko})`,
+        originHtml: `확대 위치: <strong>${regionName}</strong> 뉴런 <strong>수상돌기 가시(Spine) 끝의 시냅스 접합부 1개</strong>`,
+        desc: `단일 뉴런 수상돌기 가시 끝에서 축삭 말단과 만나는 1 µm ${nt.ko} 화학 시냅스 전달 현장입니다.`,
+      },
+      {
+        short: '분자 10nm',
+        scale: '10 nm',
+        mag: '×10,000,000',
+        title: `${nt.ko} 시냅스 분자 나노기계 (20 nm 틈)`,
+        originHtml: `확대 위치: <strong>${regionName}</strong> 시냅스 <strong>방출 활성대–시냅스후 치밀질 사이 20 nm 간극</strong>`,
+        desc: '시냅스 소포 융합(SNARE)과 수용체 이온 통로 개방, 장기기억 효소 CaMKII가 작동하는 분자 나노 현장입니다.',
+      },
+      {
+        short: 'DNA 2nm',
+        scale: '2 nm',
+        mag: '×50,000,000',
+        title: `${regionName} 뉴런 세포핵 B-DNA 이중나선 · 뉴클레오좀`,
+        originHtml: `확대 위치: <strong>${regionName}</strong> 뉴런 <strong>세포핵 내부 염색질(히스톤 뉴클레오좀 &amp; B-DNA 이중나선)</strong>`,
+        desc: '시냅스 기억 신호(CaMKII → p-CREB)가 도달한 뉴런 세포핵 속 2 nm B-DNA 이중나선과 기억 유전자(BDNF·Arc) 전사 현장입니다.',
+      },
+    ];
+  }
+
+  private renderScaleContextHud(level: number): void {
+    const hud = document.getElementById('scale-context-hud');
+    const crumbEl = document.getElementById('scale-breadcrumb');
+    const originEl = document.getElementById('scale-origin-note');
+    if (!hud || !crumbEl || !originEl) return;
+
+    if (level === 0) {
+      hud.classList.add('hidden');
+      return;
+    }
+
+    const metas = this.scaleMeta();
+    crumbEl.innerHTML = metas
+      .map(
+        (m, idx) =>
+          `${idx > 0 ? '<span class="crumb-sep" aria-hidden="true">›</span>' : ''}<button type="button" class="crumb-btn ${idx === level ? 'is-active' : ''}" data-level="${idx}" ${idx === level ? 'aria-current="step"' : ''}>${m.short}</button>`
+      )
+      .join('');
+    crumbEl.querySelectorAll<HTMLButtonElement>('.crumb-btn').forEach((btn) => {
+      btn.addEventListener('click', () => this.requestLevel(Number(btn.dataset.level)));
+    });
+    originEl.innerHTML = metas[level]?.originHtml ?? '';
+    hud.classList.remove('hidden');
+  }
+
+  private showScaleTransitionCard(level: number, prevLevel: number): void {
+    const card = document.getElementById('scale-transition-card');
+    const routeEl = document.getElementById('st-route');
+    const titleEl = document.getElementById('st-title');
+    const descEl = document.getElementById('st-desc');
+    if (!card || !routeEl || !titleEl || !descEl || level === prevLevel) return;
+
+    const metas = this.scaleMeta();
+    const prev = metas[prevLevel] ?? metas[0];
+    const cur = metas[level] ?? metas[0];
+    const zoomIn = level > prevLevel;
+
+    let route: string;
+    if (prevLevel === 3 && level === 6) {
+      route = '100 µm 뉴런 세포핵 내부 ──직접 확대──▶ 2 nm 유전체 B-DNA (×50,000,000)';
+    } else if (prevLevel === 5 && level === 6) {
+      route = '10 nm 시냅스 기억 신호(CaMKII) ──세포핵 추적──▶ 2 nm B-DNA (×50,000,000)';
+    } else if (zoomIn) {
+      route = `${prev.short} ──확대──▶ ${cur.scale} (${cur.mag})`;
+    } else {
+      route = `${prev.short} ──축소 복귀──▶ ${cur.scale} (${cur.mag})`;
+    }
+
+    routeEl.textContent = route;
+    titleEl.textContent = cur.title;
+    descEl.textContent = cur.desc;
+
+    card.classList.add('is-visible');
+    window.clearTimeout(this.transitionCardTimer);
+    this.transitionCardTimer = window.setTimeout(() => {
+      card.classList.remove('is-visible');
+    }, 2800);
+  }
+
   private requestLevel(level: number): void {
-    const next = Math.max(0, Math.min(5, level));
+    const next = Math.max(0, Math.min(6, level));
     if (next === this.level || document.body.classList.contains('no-webgl')) return;
     this.stopTour();
     this.scene.setLevel(next, this.microContext().ctx);
   }
 
-  private handleLevelChange(level: number): void {
+  private handleLevelChange(level: number, prevLevel = this.level): void {
     this.level = level;
     document.body.classList.toggle('micro', level > 0);
     document.querySelectorAll<HTMLButtonElement>('.ladder-step').forEach((b) => {
@@ -1067,6 +1201,9 @@ class CerebraApp {
     this.microContent.classList.toggle('hidden', level === 0);
     if (level > 0) this.renderMicroPanel();
     else this.updateSheetLive();
+    this.renderScaleContextHud(level);
+    this.showScaleTransitionCard(level, prevLevel);
+    this.scene.relayout();
     this.syncHash();
   }
 
@@ -1075,6 +1212,7 @@ class CerebraApp {
     if (this.level === 0) return;
     this.scene.setMicroContext(this.microContext().ctx);
     this.renderMicroPanel();
+    this.renderScaleContextHud(this.level);
   }
 
   private renderMicroPanel(): void {
@@ -1198,7 +1336,8 @@ class CerebraApp {
         </div>
         <div class="micro-actions">
           <button type="button" class="micro-nav" data-level="2">← 피질 기둥으로</button>
-          <button type="button" class="micro-nav primary" data-level="4">시냅스로 확대 →</button>
+          <button type="button" class="micro-nav primary" data-level="4">가시 시냅스(1 µm) →</button>
+          <button type="button" class="micro-nav" data-level="6">세포핵 DNA(2 nm) →</button>
         </div>`;
     } else if (this.level === 4) {
       const k = nt.kind;
@@ -1257,7 +1396,7 @@ class CerebraApp {
           this.handleSynapseStage(Number(b.dataset.i));
         });
       });
-    } else {
+    } else if (this.level === 5) {
       const receptorDetail =
         nt.kind === 'inhibitory'
           ? `억제성 <strong>GABA_A 5량체 수용체</strong>가 게피린(Gephyrin) 격자 위에 고정되어 Cl⁻ 이온을 빠르게 통과시키며 막을 과분극시킵니다.`
@@ -1278,7 +1417,7 @@ class CerebraApp {
         <div class="insp-section">
           <div class="insp-section-title"><span>핵심 단백질 나노기계</span></div>
           <ul class="micro-legend">
-            <li><span class="pin-dot" style="background:#7dd3fc"></span>인지질 이중층 · 40 nm 소포 — V-ATPase 회전 양성자 펌프와 VGLUT 수송체</li>
+            <li><span class="pin-dot" style="background:#7dd3fc"></span>인지질 이중층 · 40 nm 소포 — V-ATPase 회전 양성자 펌프와 소포 수송체</li>
             <li><span class="pin-dot" style="background:#f43f5e"></span>SNARE 4중 나선 · 시냅토태그민 — Ca²⁺ 결합 즉시 지퍼처럼 꼬이며 융합공 개방</li>
             <li><span class="pin-dot" style="background:#f59e0b"></span>Ca_v2.1 채널 · RIM 테더 — 소포에서 ~15 nm 거리에 고정된 칼슘 나노도메인</li>
             <li><span class="pin-dot" style="background:#cbd5e1"></span>뉴렉신–뉴롤리긴 교량 — 20 nm 시냅스 틈의 방출점과 수용체를 정밀 정렬</li>
@@ -1291,8 +1430,75 @@ class CerebraApp {
           <div class="fact-note">${receptorDetail}</div>
         </div>
         <div class="micro-actions">
-          ${back}
           <button type="button" class="micro-nav" data-level="4">← 시냅스(1 µm)로</button>
+          <button type="button" class="micro-nav primary" data-level="6">세포핵 DNA로 확대 →</button>
+        </div>`;
+    } else {
+      this.sheetTitle.textContent = `${regionName} 뉴런 B-DNA 이중나선`;
+      this.sheetLive.textContent = '유전체 B-DNA · 약 2 nm (×50,000,000)';
+      this.microContent.innerHTML = `
+        <div class="insp-kicker-row">
+          <span class="insp-kicker" style="color:#a78bfa">GENOMIC B-DNA &amp; CHROMATIN · ×50,000,000</span>
+          <span class="insp-metric">지름 2.0 nm</span>
+        </div>
+        <div class="insp-title">${regionName} 뉴런 유전체 · B-DNA 이중나선</div>
+        <div class="insp-latin">Watson–Crick B-DNA Double Helix, Nucleosome &amp; Epigenetic Transcription</div>
+        <p class="insp-desc">10 cm 대뇌에서 <strong>5,000만 배</strong> 확대한 뉴런 세포핵 내부의 생명 설계도입니다. 인간 뉴런 1개의 핵(지름 약 6 µm) 안에는 총길이 약 <strong>2 m(약 30억 염기쌍)</strong>의 DNA가 히스톤 단백질에 감겨 있으며, 시냅스의 CaMKII·MAPK 신호가 핵으로 도달하면 장기기억 유전자(<strong>BDNF · Arc · c-Fos</strong>)가 전사됩니다.</p>
+
+        <div class="micro-card">
+          <div><span>나선 지름 · 방향</span><strong>2.0 nm · 오른손 이중나선 (B-DNA)</strong></div>
+          <div><span>1회전 주기 · 각도</span><strong>3.4 nm (10.5 염기쌍 · 쌍당 34.3°)</strong></div>
+          <div><span>염기쌍 간격 · 홈</span><strong>0.34 nm · 주홈 2.2 nm / 부홈 1.2 nm</strong></div>
+        </div>
+
+        <div class="insp-section">
+          <div class="insp-section-title"><span>DNA 5대 핵심 구조 성분 상세 해설</span></div>
+          <div class="dna-comp-list">
+            <div class="dna-comp-item">
+              <div class="dna-comp-head">
+                <span class="dna-comp-name"><span class="pin-dot" style="background:#f59e0b"></span>① 인산기 (PO₄³⁻) · 포스포다이에스터 결합</span>
+                <span class="dna-comp-tag">음전하 외곽 골격</span>
+              </div>
+              <div class="dna-comp-body">나선 바깥쪽에 위치한 인산기는 생체 pH에서 강한 <strong>음전하(−)</strong>를 띠어 물 분자와 친화하고, 양전하(+)를 띤 히스톤 단백질과 정전기적으로 감깁니다. 한 당의 <strong>3' 탄소</strong>와 다음 당의 <strong>5' 탄소</strong>를 <strong>3'–5' 포스포다이에스터 공유결합</strong>으로 연결해 사슬의 뼈대를 이룹니다.</div>
+            </div>
+
+            <div class="dna-comp-item">
+              <div class="dna-comp-head">
+                <span class="dna-comp-name"><span class="pin-dot" style="background:#e2e8f0"></span>② 5탄당 2'-디옥시리보스 &amp; 역평행(5'↔3')</span>
+                <span class="dna-comp-tag">오각형 당 고리</span>
+              </div>
+              <div class="dna-comp-body">오각형 푸라노스 당 고리로, RNA의 리보스와 달리 <strong>2' 탄소에 산소 원자(-OH 대신 -H)</strong>가 없습니다. 이 산소 결여 덕분에 자연 가수분해에 극도로 강해 평생 분열하지 않는 뇌 뉴런의 유전 정보를 수십 년간 안정적으로 지킵니다. 두 가닥은 <strong>5'→3'</strong>(하늘색)과 <strong>3'←5'</strong>(청록색) 반대 방향(<strong>역평행</strong>)으로 달립니다.</div>
+            </div>
+
+            <div class="dna-comp-item">
+              <div class="dna-comp-head">
+                <span class="dna-comp-name"><span class="pin-dot" style="background:#34d399"></span>③ 4종 질소 염기: 퓨린(2고리) vs 피리미딘(1고리)</span>
+                <span class="dna-comp-tag">A · T · G · C</span>
+              </div>
+              <div class="dna-comp-body">당의 1' 탄소에 글리코시드 결합으로 붙는 유전 암호 문자입니다.<br/>• <strong>퓨린(Purine, 6각+5각 이중고리)</strong>: <strong style="color:#34d399">아데닌(A)</strong> · <strong style="color:#60a5fa">구아닌(G)</strong><br/>• <strong>피리미딘(Pyrimidine, 단일 6각고리)</strong>: <strong style="color:#fb7185">티민(T, 5-메틸기 돌기 보유)</strong> · <strong style="color:#fbbf24">시토신(C)</strong><br/>항상 큰 퓨린 1개와 작은 피리미딘 1개가 짝을 이루어(샤가프 법칙) 나선 지름 <strong>2.0 nm</strong>가 한결같이 유지됩니다.</div>
+            </div>
+
+            <div class="dna-comp-item">
+              <div class="dna-comp-head">
+                <span class="dna-comp-name"><span class="pin-dot" style="background:#ffffff"></span>④ 상보적 수소결합 (2중 vs 3중) &amp; 염기 스태킹</span>
+                <span class="dna-comp-tag">A=T (2) · G≡C (3)</span>
+              </div>
+              <div class="dna-comp-body"><strong>A=T 쌍은 2중 수소결합</strong>으로 연결되어 전사 개시 시 나선이 비교적 쉽게 벌어지고, <strong>G≡C 쌍은 3중 수소결합</strong>으로 더 단단히 맞물립니다. 여기에 위아래 염기 평면끼리 겹쳐지는 <strong>소수성 π-스태킹(Base Stacking)</strong> 인력이 더해져 이중나선을 견고하게 안정화합니다.</div>
+            </div>
+
+            <div class="dna-comp-item">
+              <div class="dna-comp-head">
+                <span class="dna-comp-name"><span class="pin-dot" style="background:#c084fc"></span>⑤ 주홈 · 부홈 &amp; 히스톤 뉴클레오좀 전사</span>
+                <span class="dna-comp-tag">138° 비대칭 홈</span>
+              </div>
+              <div class="dna-comp-body">두 당-인산 골격이 180° 정반대가 아닌 약 <strong>138° 비대칭 각도</strong>로 붙어 있어 넓은 <strong>주홈(Major Groove, 2.2 nm)</strong>과 좁은 <strong>부홈(Minor Groove, 1.2 nm)</strong>이 생깁니다. 기억 전사인자 <strong>p-CREB</strong>는 나선을 풀지 않고도 넓은 주홈 속으로 α-나선을 끼워 넣어 염기서열(<code>TGACGTCA</code>)을 읽으며, <strong>히스톤 8량체(H2A·H2B·H3·H4 ×2)</strong> 꼬리가 <strong>아세틸화</strong>되어 열리면 시냅스 강화용 <strong>mRNA</strong>가 합성됩니다.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="micro-actions">
+          <button type="button" class="micro-nav" data-level="3">← 세포핵(단일 뉴런)</button>
+          <button type="button" class="micro-nav" data-level="5">← 분자 나노(10 nm)</button>
         </div>`;
     }
     this.microContent.querySelectorAll<HTMLButtonElement>('.micro-nav').forEach((b) => {

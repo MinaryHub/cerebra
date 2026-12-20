@@ -1179,13 +1179,13 @@ input[type='range']:focus-visible {
 .ladder-step {
   position: relative;
   width: 66px;
-  padding: 5px 4px;
+  padding: 4px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 1px;
+  gap: 0px;
   border: none;
-  border-radius: 11px;
+  border-radius: 10px;
   background: rgba(6, 10, 18, 0.65);
   color: var(--text-secondary);
   cursor: pointer;
@@ -1205,22 +1205,25 @@ input[type='range']:focus-visible {
 }
 
 .ladder-name {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
 }
 
 .ladder-scale {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--accent-gold);
 }
 
-body.immersive-mode .scale-ladder {
-  right: 20px;
+body.immersive-mode .scale-ladder,
+body.immersive-mode .scale-context-hud {
+  opacity: 0;
+  pointer-events: none;
 }
 
-body.no-webgl .scale-ladder {
+body.no-webgl .scale-ladder,
+body.no-webgl .scale-context-hud {
   display: none;
 }
 
@@ -1256,13 +1259,18 @@ body.micro #btn-lobes {
   transform: scale(0.85);
 }
 
+#labels-layer.labels-off .pin-label,
+#labels-layer.labels-off .zoom-portal-pin {
+  pointer-events: none !important;
+}
+
 .micro-label {
   position: absolute;
   top: 0;
   left: 0;
   padding: 3px 9px;
   border-radius: 999px;
-  background: rgba(8, 13, 23, 0.72);
+  background: rgba(8, 13, 23, 0.76);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--text-primary);
   font-size: 11.5px;
@@ -1276,6 +1284,224 @@ body.micro #btn-lobes {
 .micro-label.visible {
   opacity: 0.92;
   visibility: visible;
+}
+
+/* Interactive 3D Zoom-Target Portal Badge (shows *which exact spot* zooms into the next level) */
+.zoom-portal-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 196, 122, 0.62);
+  background: linear-gradient(135deg, rgba(16, 26, 46, 0.92), rgba(28, 22, 14, 0.90));
+  color: #fef3c7;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  box-shadow: 0 0 0 1px rgba(232, 196, 122, 0.15), 0 6px 20px rgba(0, 0, 0, 0.55);
+  transition: opacity 240ms ease, background 180ms ease, border-color 180ms ease;
+}
+
+.zoom-portal-pin.visible {
+  opacity: 0.96;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.zoom-portal-pin:hover {
+  opacity: 1;
+  border-color: #fde047;
+  background: linear-gradient(135deg, rgba(24, 40, 68, 0.98), rgba(46, 36, 16, 0.96));
+  color: #ffffff;
+}
+
+.portal-reticle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fde047;
+  font-size: 13px;
+  line-height: 1;
+  animation: portalPulse 2.2s ease-in-out infinite;
+}
+
+@keyframes portalPulse {
+  0%, 100% { transform: scale(1); opacity: 0.85; }
+  50% { transform: scale(1.22); opacity: 1; }
+}
+
+/* Persistent Top-Center Scale Path Breadcrumb & Zoom Origin Context HUD */
+.scale-context-hud {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  max-width: min(740px, calc(100vw - 680px));
+  padding: 7px 14px;
+  border-radius: 14px;
+  background: rgba(8, 13, 24, 0.84);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  transition: opacity 280ms ease;
+}
+
+.scale-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.crumb-btn {
+  padding: 2px 7px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 160ms ease, background 160ms ease;
+}
+
+.crumb-btn:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.crumb-btn.is-active {
+  color: #fef3c7;
+  background: rgba(232, 196, 122, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(232, 196, 122, 0.38);
+  font-weight: 600;
+}
+
+.crumb-sep {
+  color: rgba(255, 255, 255, 0.25);
+  font-size: 11px;
+  user-select: none;
+}
+
+.scale-origin-note {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-align: center;
+  line-height: 1.35;
+}
+
+.scale-origin-note strong {
+  color: #bae6fd;
+  font-weight: 600;
+}
+
+/* Cinematic Scale Transition Announcement Banner */
+.scale-transition-card {
+  position: fixed;
+  bottom: 84px;
+  left: 50%;
+  transform: translate(-50%, 10px) scale(0.97);
+  z-index: 19;
+  pointer-events: none;
+  max-width: min(560px, calc(100vw - 40px));
+  padding: 12px 20px;
+  border-radius: 16px;
+  background: rgba(8, 14, 26, 0.92);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(232, 196, 122, 0.42);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.65);
+  text-align: center;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 320ms ease, transform 360ms cubic-bezier(0.22, 1, 0.36, 1), visibility 320ms;
+}
+
+.scale-transition-card.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.st-route {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  color: var(--accent-gold);
+  margin-bottom: 3px;
+}
+
+.st-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 3px;
+}
+
+.st-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+/* Detailed DNA Component Breakdown Cards inside Right Inspector */
+.dna-comp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dna-comp-item {
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid var(--border-hairline);
+}
+
+.dna-comp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.dna-comp-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dna-comp-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--accent-gold);
+}
+
+.dna-comp-body {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
 }
 
 .micro-legend {
@@ -1910,16 +2136,37 @@ body.no-webgl #btn-reset-cam {
   /* Phone: compact turret on the right edge, above the selector strip */
   .scale-ladder {
     top: auto;
-    bottom: 262px;
+    bottom: 260px;
     right: 10px;
     transform: none;
-    padding: 4px;
-    gap: 3px;
+    padding: 3px;
+    gap: 2px;
   }
 
   .ladder-step {
     width: 56px;
-    padding: 4px 2px;
+    padding: 3px 2px;
+  }
+
+  .scale-context-hud {
+    top: 108px;
+    max-width: calc(100vw - 24px);
+    padding: 6px 10px;
+  }
+
+  .scale-origin-note {
+    display: none;
+  }
+
+  .scale-transition-card {
+    bottom: 262px;
+    max-width: calc(100vw - 90px);
+    left: 12px;
+    transform: translateY(10px) scale(0.97);
+  }
+
+  .scale-transition-card.is-visible {
+    transform: translateY(0) scale(1);
   }
 
   .toast {
