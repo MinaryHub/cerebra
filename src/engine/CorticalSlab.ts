@@ -804,7 +804,24 @@ export class CorticalSlabModel {
     this.boldPoints.renderOrder = 10;
     this.boldPoints.frustumCulled = false;
     this.scene.add(this.boldPoints);
+
+    // 3D Pulsing Zoom-Target Portal Frame highlighting the 1 mm Cortical Micro-Column on the front cutaway wall
+    this.portalRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.46, 0.022, 10, 36),
+      new THREE.MeshBasicMaterial({
+        color: '#fde047',
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.portalRing.position.set(2.05, 0.35, 2.65);
+    this.portalRing.renderOrder = 12;
+    this.scene.add(this.portalRing);
   }
+
+  private readonly portalRing: THREE.Mesh;
 
   public configure(ctx: MicroContext): void {
     this.primary.set(ctx.primary);
@@ -832,6 +849,10 @@ export class CorticalSlabModel {
     this.elapsed += dt * (0.35 + 0.65 * motionScale);
     this.wallMat.uniforms.uTime.value = this.elapsed;
     this.boldMat.uniforms.uPixelRatio.value = pixelRatio;
+
+    const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 3.0);
+    this.portalRing.scale.setScalar(0.94 + 0.14 * pulse);
+    (this.portalRing.material as THREE.MeshBasicMaterial).opacity = 0.42 + 0.38 * pulse;
 
     const count = this.boldAlpha.length;
     for (let i = 0; i < count; i++) {
@@ -864,7 +885,6 @@ export class CorticalSlabModel {
       { text: '연막 · 표면 동맥', position: new THREE.Vector3(1.55, 2.02, 1.45) },
       { text: '관통 세동맥 · 혈관주위공간', position: new THREE.Vector3(0.68, 1.02, 2.65) },
       { text: layerTag, position: new THREE.Vector3(3.18, 0.52, 0.35) },
-      { text: '피질 기둥 (1 mm 영역)', position: new THREE.Vector3(2.05, 0.68, 2.65) },
       { text: '피질하 백질 (U-섬유)', position: new THREE.Vector3(-0.35, -1.42, 2.65) },
     ];
   }

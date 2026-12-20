@@ -331,6 +331,21 @@ export class NeurovascularUnitModel {
     nucleolus.renderOrder = 3;
     this.somaGroup.add(nucleolus);
 
+    // Pulsing violet-gold chromatin portal ring inside the nucleus (bridge to Level 6: 2 nm Genomic B-DNA!)
+    this.nucleusBeacon = new THREE.Mesh(
+      new THREE.TorusGeometry(0.36, 0.015, 10, 32),
+      new THREE.MeshBasicMaterial({
+        color: '#c084fc',
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.nucleusBeacon.position.set(0, 0.02, 0);
+    this.nucleusBeacon.renderOrder = 8;
+    this.somaGroup.add(this.nucleusBeacon);
+
     // Nissl Bodies (Rough ER perinuclear cisternae shells) & Apical Golgi Ribbon Stack
     const erGeos: THREE.BufferGeometry[] = [];
     for (let k = 0; k < 5; k++) {
@@ -1270,31 +1285,36 @@ export class NeurovascularUnitModel {
     this.rbcMesh.instanceMatrix.needsUpdate = true;
     (this.rbcMesh.material as THREE.MeshPhysicalMaterial).emissiveIntensity = 0.28 + nvcSurge * 0.26;
 
-    // 7. Hero 1 µm Synapse Target Beacon & Gentle Microglia Surveillance Motion
+    // 7. Hero 1 µm Synapse Target Beacon, Nuclear DNA Beacon & Gentle Microglia Surveillance Motion
     const beaconPulse = 0.5 + 0.5 * Math.sin(this.elapsed * 3.4);
     this.targetBeacon.scale.setScalar(0.92 + 0.24 * beaconPulse);
     this.targetBeacon.rotation.y = this.elapsed * 0.9;
     this.targetBeacon.rotation.x = 0.4 + 0.2 * Math.sin(this.elapsed * 1.2);
     (this.targetBeacon.material as THREE.MeshBasicMaterial).opacity = 0.45 + 0.4 * beaconPulse;
 
+    this.nucleusBeacon.rotation.z = this.elapsed * 1.1;
+    this.nucleusBeacon.rotation.x = 0.5 + 0.25 * Math.cos(this.elapsed * 1.3);
+    (this.nucleusBeacon.material as THREE.MeshBasicMaterial).opacity = 0.42 + 0.42 * (1 - beaconPulse);
+
     this.microgliaGroup.rotation.z = 0.04 * Math.sin(this.elapsed * 0.95);
     this.microgliaGroup.rotation.y = 0.05 * Math.cos(this.elapsed * 0.75);
   }
 
+  private readonly nucleusBeacon: THREE.Mesh;
+
   public labels(): MicroLabel[] {
     const somaText =
       this.regionId === 'm1'
-        ? '거대 Betz 세포체 · 핵 · 니슬소체 (M1)'
+        ? '거대 Betz 세포체 · 니슬소체 (M1)'
         : this.regionId === 'hippocampus'
-          ? '해마 CA 피라미드 세포체 · 핵'
-          : '피라미드 세포체 · 핵 · 니슬소체';
+          ? '해마 CA 피라미드 세포체 · 니슬소체'
+          : '피라미드 세포체 · 니슬소체';
     return [
-      { text: somaText, position: new THREE.Vector3(-0.55, 0.85, 0.45) },
-      { text: '수상돌기 가시 (→ 1 µm 시냅스)', position: new THREE.Vector3(0.45, 2.52, 0.52) },
-      { text: '축삭기시부 (AIS · 발화 시작점)', position: new THREE.Vector3(-0.48, -0.52, 0.35) },
+      { text: somaText, position: new THREE.Vector3(-1.05, 0.95, 0.45) },
+      { text: '축삭기시부 (AIS · 발화 시작점)', position: new THREE.Vector3(-0.48, -0.58, 0.35) },
       { text: '희소돌기아교세포 (수초 형성)', position: new THREE.Vector3(-2.35, -1.62, 0.15) },
       { text: '수초 · 랑비에 결절 (도약전도)', position: new THREE.Vector3(-1.35, -2.85, 0.48) },
-      { text: '성상교세포 · 혈관종족 (Ca²⁺ 파동)', position: new THREE.Vector3(1.45, 1.38, 0.35) },
+      { text: '성상교세포 · 혈관종족 (Ca²⁺ 파동)', position: new THREE.Vector3(1.48, 1.38, 0.35) },
       { text: '혈액뇌장벽 모세혈관 · 적혈구 (BBB)', position: new THREE.Vector3(3.25, 0.55, 0.35) },
       { text: '미세아교세포 (면역 감시)', position: new THREE.Vector3(-2.38, 2.38, 0.35) },
     ];
