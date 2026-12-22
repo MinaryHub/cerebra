@@ -20,6 +20,7 @@ import {
   type SliceState,
 } from './engine/MriSlicePlane';
 import { CSF_STAGES } from './engine/CsfSystem';
+import { VASCULAR_STAGES } from './engine/VascularSystem';
 
 interface NtInfo {
   ko: string;
@@ -164,6 +165,7 @@ class CerebraApp {
           onSynapseStage: (i) => this.handleSynapseStage(i),
           onRequestLevel: (level) => this.requestLevel(level),
           onCsfStageSelect: (stageIdx) => this.openCsfInspector(stageIdx),
+          onVascularStageSelect: (stageIdx) => this.openVascularInspector(stageIdx),
         });
         canvas.addEventListener('webglcontextlost', () => this.showWebGLNotice(true));
         canvas.addEventListener('webglcontextrestored', () => this.showWebGLNotice(false));
@@ -319,6 +321,14 @@ class CerebraApp {
       this.openCsfInspector(Number.isFinite(st) ? st : -1);
     }
 
+    const vascParam = params.get('vasc');
+    if (vascParam === '0') {
+      this.setVascularFlow(false, false);
+    } else if (vascParam === 'focus') {
+      const st = Number(params.get('vascStage') ?? -1);
+      this.openVascularInspector(Number.isFinite(st) ? st : -1);
+    }
+
     const zoom = Number(params.get('zoom') ?? 0);
     if (zoom > 0) this.requestLevel(Math.min(6, zoom));
 
@@ -340,6 +350,12 @@ class CerebraApp {
     );
     if (this.viewStyle !== 'translucent') params.set('view', this.viewStyle);
     if (this.lobes) params.set('lobes', '1');
+    if (!this.vascularFlow) {
+      params.set('vasc', '0');
+    } else if (this.vascularFocus) {
+      params.set('vasc', 'focus');
+      if (this.vascularStage >= 0) params.set('vascStage', String(this.vascularStage));
+    }
     if (!this.csfFlow) {
       params.set('csf', '0');
     } else if (this.csfFocus) {
@@ -384,10 +400,145 @@ class CerebraApp {
   }
 
   private atlasMap = false;
+  private vascularFlow = true;
+  private vascularFocus = false;
+  private vascularStage = -1;
   private csfFlow = true;
   private csfFocus = false;
   private csfStage = -1;
   private sliceState: SliceState = { ...DEFAULT_SLICE_STATE };
+
+  private setVascularFlow(on: boolean, syncUrl = true): void {
+    this.vascularFlow = on;
+    const btn = document.getElementById('btn-vascular');
+    if (btn) {
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+    this.scene.setVascularFlow?.(on);
+    if (!on && this.vascularFocus) {
+      this.vascularFocus = false;
+      this.vascularStage = -1;
+      this.scene.setVascularSpotlight?.(false);
+      if (this.mode === 'anatomy') this.selectRegion(this.activeRegionId);
+      else if (this.mode === 'pathways') this.selectPathway(this.activePathwayId);
+      else this.selectEmotion(this.activeEmotionId);
+      return;
+    }
+    if (syncUrl) this.syncHash();
+  }
+
+  private openVascularInspector(stageIndex = -1): void {
+    this.stopTour();
+    if (this.csfFocus) {
+      this.csfFocus = false;
+      this.csfStage = -1;
+      this.scene.setCsfSpotlight?.(false);
+    }
+    if (!this.vascularFlow) this.setVascularFlow(true, false);
+    this.vascularFocus = true;
+    this.vascularStage = stageIndex >= 0 && stageIndex < VASCULAR_STAGES.length ? stageIndex : -1;
+
+    this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
+      const isVascCard = btn.dataset.vasc === '1';
+      btn.classList.toggle('active', isVascCard);
+      btn.setAttribute('aria-current', String(isVascCard));
+    });
+
+    this.eeg.detach();
+    this.bindTimeline(0);
+    this.scene.setVascularSpotlight?.(true, this.vascularStage);
+
+    if (this.vascularStage >= 0) {
+      const st = VASCULAR_STAGES[this.vascularStage];
+      this.scene.flyTo(st.cameraPos, st.cameraTarget);
+    } else if (!this.sliceState.enabled) {
+      this.scene.flyTo([3.75, 0.55, 2.85], [0.0, -0.16, -0.08]);
+    }
+
+    this.inspectorContent.innerHTML = `
+      <div class="insp-kicker-row">
+        <span class="insp-kicker" style="color:#f87171">CEREBROVASCULAR CIRCULATION</span>
+        <span class="insp-metric">분당 ~750 mL 관류</span>
+      </div>
+      <div class="insp-title">뇌혈관계 · 윌리스 동맥륜 · 경막 정맥동</div>
+      <div class="insp-latin">Internal Carotid, Vertebrobasilar, Circle of Willis, Cerebral Veins &amp; Dural Sinuses</div>
+      <p class="insp-desc">뇌는 체중의 2%에 불과하지만 심박출량의 <strong>15%(분당 ~750 mL)</strong>와 전신 산소의 <strong>20%</strong>를 소비합니다. 앞쪽 <strong>내경동맥(ICA)</strong>과 뒤쪽 <strong>척추·기저동맥(VA–BA)</strong>이 뇌 바닥 <strong>윌리스 동맥륜</strong>에서 만나 3대 대뇌동맥(ACA·MCA·PCA)과 3대 소뇌동맥(SCA·AICA·PICA)으로 뻗어 나가며, 대사를 마친 정맥혈은 표재·심부 대뇌정맥(트롤라르·라베·갈렌)과 <strong>경막 정맥동 → 내경정맥</strong>으로 배출됩니다.</p>
+
+      <div class="vasc-legend-row">
+        <span class="vasc-legend-pill"><span class="vasc-dot artery"></span>산소화 동맥계 (수축기 맥파 박동류)</span>
+        <span class="vasc-legend-pill"><span class="vasc-dot vein"></span>대뇌정맥 · 경막 정맥동 (연속 정맥 배출류)</span>
+      </div>
+
+      <div class="micro-card">
+        <div><span>뇌혈류량 (CBF)</span><strong>~750 mL/분 (심박출량 15% · 하루 ~1,000 L)</strong></div>
+        <div><span>대사 소비 비중</span><strong>체중 2%로 전신 산소 20% · 포도당 25% 소비</strong></div>
+        <div><span>혈관 총연장 · 장벽</span><strong>동·정맥·모세혈관 ~640 km · 혈액뇌장벽(BBB)</strong></div>
+      </div>
+
+      <div class="insp-section">
+        <div class="csf-overview-bar">
+          <div class="insp-section-title" style="margin-bottom:0"><span>6단계 뇌혈류 경로 (클릭하여 혈관 포커스)</span></div>
+          <button type="button" class="vasc-reset-stage ${this.vascularStage < 0 ? 'is-active' : ''}" id="btn-vasc-all-stages">전체 혈관</button>
+        </div>
+        <div class="stage-list">
+          ${VASCULAR_STAGES.map(
+            (s) => `
+            <button type="button" class="stage-item vasc-stage-item ${this.vascularStage === s.index ? 'is-live' : ''}" data-vasc-stage="${s.index}"${this.vascularStage === s.index ? ' aria-current="step"' : ''}>
+              <span class="stage-head">
+                <span class="stage-label">${s.titleKo}</span>
+                <span class="stage-time" style="color:${s.index === 5 ? '#93c5fd' : '#fda4af'}">${s.badge}</span>
+              </span>
+              <span class="stage-detail">${s.detailKo}</span>
+            </button>`
+          ).join('')}
+        </div>
+      </div>
+
+      <div class="insp-section">
+        <div class="insp-section-title"><span>임상 신경혈관 · 신경혈관 결합 (BOLD)</span></div>
+        <div class="fact-note">중대뇌동맥(MCA) 근위부에서 직각으로 분지하는 <strong>렌즈핵선조체 관통동맥</strong>은 기저핵·내포에 혈액을 공급하며 고혈압성 뇌출혈·열공성 뇌경색의 대표 호발 부위입니다. 반면 시냅스가 발화하면 성상교세포·혈관주위세포가 세동맥을 즉시 확장시켜 국소 산소혈을 과공급하는데, 이것이 <strong>기능적 자기공명영상(fMRI BOLD)</strong>이 뇌 활동을 포착하는 원리입니다.</div>
+        <button type="button" class="vasc-action-btn" id="btn-vasc-coronal-mri">관상면(Coronal T1) MRI + 윌리스륜 · 기저핵 관통동맥 단면 보기</button>
+        <button type="button" class="vasc-action-btn" id="btn-vasc-zoom-bbb">100 µm 혈액뇌장벽(BBB) · 적혈구 모세혈관으로 확대 →</button>
+        <button type="button" class="vasc-action-btn" id="btn-vasc-zoom-slab">1 cm 연막 동맥 · 관통 세동맥 단면으로 확대 →</button>
+      </div>
+    `;
+
+    this.setSheetSummary('뇌혈관계 · 윌리스 동맥륜', VASCULAR_STAGES.map((s) => s.titleKo), '동맥 · 정맥 · 경막 정맥동');
+    this.syncHash();
+
+    this.inspectorContent.querySelector<HTMLButtonElement>('#btn-vasc-all-stages')?.addEventListener('click', () => {
+      this.openVascularInspector(-1);
+    });
+    this.inspectorContent.querySelectorAll<HTMLButtonElement>('.vasc-stage-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.vascStage);
+        this.openVascularInspector(this.vascularStage === idx ? -1 : idx);
+      });
+    });
+    this.inspectorContent.querySelector<HTMLButtonElement>('#btn-vasc-coronal-mri')?.addEventListener('click', () => {
+      this.sliceState.enabled = true;
+      this.sliceState.preset = 'coronal';
+      this.sliceState.position = 0.14;
+      this.sliceState.contrast = 't1';
+      this.sliceState.flipped = false;
+      if (this.autoRotate) {
+        this.autoRotate = false;
+        const rotateBtn = document.getElementById('btn-autorotate');
+        rotateBtn?.classList.remove('active');
+        rotateBtn?.setAttribute('aria-pressed', 'false');
+        this.scene.setAutoRotate(false);
+      }
+      this.applySliceUI(true);
+      this.flyToSliceOverview();
+    });
+    this.inspectorContent.querySelector<HTMLButtonElement>('#btn-vasc-zoom-bbb')?.addEventListener('click', () => {
+      this.requestLevel(3);
+    });
+    this.inspectorContent.querySelector<HTMLButtonElement>('#btn-vasc-zoom-slab')?.addEventListener('click', () => {
+      this.requestLevel(1);
+    });
+  }
 
   private setCsfFlow(on: boolean, syncUrl = true): void {
     this.csfFlow = on;
@@ -412,6 +563,11 @@ class CerebraApp {
 
   private openCsfInspector(stageIndex = -1): void {
     this.stopTour();
+    if (this.vascularFocus) {
+      this.vascularFocus = false;
+      this.vascularStage = -1;
+      this.scene.setVascularSpotlight?.(false);
+    }
     if (!this.csfFlow) this.setCsfFlow(true, false);
     this.csfFocus = true;
     this.csfStage = stageIndex >= 0 && stageIndex < CSF_STAGES.length ? stageIndex : -1;
@@ -760,6 +916,7 @@ class CerebraApp {
           a: 'btn-autorotate',
           r: 'btn-reset-cam',
           o: 'btn-lobes',
+          v: 'btn-vascular',
           c: 'btn-csf',
           x: 'btn-slice',
           m: 'btn-sound',
@@ -792,6 +949,18 @@ class CerebraApp {
     // Cortical territory shape outlines toggle
     document.getElementById('btn-atlas')?.addEventListener('click', () => {
       this.setAtlasMap(!this.atlasMap);
+    });
+
+    // 3D Cerebrovascular System toggle
+    document.getElementById('btn-vascular')?.addEventListener('click', () => {
+      const next = !this.vascularFlow;
+      this.setVascularFlow(next);
+      if (next) {
+        this.openVascularInspector(-1);
+        this.showToast('뇌혈관계(동맥·윌리스륜·정맥·정맥동) 및 혈류 표시');
+      } else {
+        this.showToast('뇌혈관계 표시 숨김');
+      }
     });
 
     // 3D Cerebrospinal Fluid (CSF) circulation toggle
@@ -1011,7 +1180,7 @@ class CerebraApp {
   }
 
   private handleLiveStageUpdate(stageIdx: number): void {
-    if (this.csfFocus) return;
+    if (this.csfFocus || this.vascularFocus) return;
     // Tour: one full cascade per scene. A wrap from the last stage back to 0 while playing = done.
     if (this.tourIndex >= 0 && this.playing && stageIdx === 0 && this.stageCount > 1 && this.liveStageIndex === this.stageCount - 1) {
       this.advanceTour(1);
@@ -1781,6 +1950,9 @@ class CerebraApp {
     this.csfFocus = false;
     this.csfStage = -1;
     this.scene.setCsfSpotlight?.(false);
+    this.vascularFocus = false;
+    this.vascularStage = -1;
+    this.scene.setVascularSpotlight?.(false);
     this.activeRegionId = regionId;
 
     this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
@@ -1829,7 +2001,9 @@ class CerebraApp {
         ${
           regionId === 'ventricles'
             ? `<button type="button" class="csf-action-btn" id="btn-open-csf-guide">뇌척수액(CSF) 6단계 순환 · 글림프계 상세 탐색 →</button>`
-            : ''
+            : regionId === 'cerebrovascular'
+              ? `<button type="button" class="vasc-action-btn" id="btn-open-vasc-guide">뇌혈관계(동맥·윌리스륜·정맥·정맥동) 6단계 순환 상세 탐색 →</button>`
+              : ''
         }
       </div>
 
@@ -1872,6 +2046,9 @@ class CerebraApp {
     this.inspectorContent.querySelector<HTMLButtonElement>('#btn-open-csf-guide')?.addEventListener('click', () => {
       this.openCsfInspector(-1);
     });
+    this.inspectorContent.querySelector<HTMLButtonElement>('#btn-open-vasc-guide')?.addEventListener('click', () => {
+      this.openVascularInspector(-1);
+    });
 
     this.inspectorContent.querySelectorAll<HTMLButtonElement>('.jump-pathway').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1901,8 +2078,16 @@ class CerebraApp {
       { key: 'cognition', label: '기억 · 판단 회로 (Cognition)' },
     ];
 
-    const csfHtml = `
-      <div class="group-heading">뇌실 · 항상성 순환 (CSF &amp; Homeostasis)</div>
+    const circulationHtml = `
+      <div class="group-heading">뇌혈관 · 뇌척수액 순환 (Vascular &amp; CSF)</div>
+      <button type="button" class="selector-item ${this.vascularFocus ? 'active' : ''}" data-vasc="1" aria-current="${this.vascularFocus}">
+        <span class="item-swatch" style="background:linear-gradient(180deg,#ef4444 0%,#ef4444 50%,#3b82f6 50%,#3b82f6 100%)"></span>
+        <div class="item-meta">
+          <div class="item-name">뇌혈관계 · 윌리스 동맥륜 · 정맥동</div>
+          <div class="item-sub">내경/척추동맥 → 윌리스륜·대뇌동맥 → 정맥·정맥동 배출</div>
+          <div class="item-badge">분당 ~750 mL 관류 · 동·정맥 6단계 박동 혈류</div>
+        </div>
+      </button>
       <button type="button" class="selector-item ${this.csfFocus ? 'active' : ''}" data-csf="1" aria-current="${this.csfFocus}">
         <span class="item-swatch" style="background:#22d3ee"></span>
         <div class="item-meta">
@@ -1922,7 +2107,7 @@ class CerebraApp {
           ${items
             .map(
               (p) => `
-            <button type="button" class="selector-item ${!this.csfFocus && p.id === this.activePathwayId ? 'active' : ''}" data-id="${p.id}" aria-current="${!this.csfFocus && p.id === this.activePathwayId}">
+            <button type="button" class="selector-item ${!this.csfFocus && !this.vascularFocus && p.id === this.activePathwayId ? 'active' : ''}" data-id="${p.id}" aria-current="${!this.csfFocus && !this.vascularFocus && p.id === this.activePathwayId}">
               <span class="item-swatch" style="background:${p.color}"></span>
               <div class="item-meta">
                 <div class="item-name">${p.nameKo}</div>
@@ -1935,11 +2120,12 @@ class CerebraApp {
             .join('')}
         `;
         })
-        .join('') + csfHtml;
+        .join('') + circulationHtml;
 
     this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (btn.dataset.csf === '1') this.openCsfInspector(-1);
+        if (btn.dataset.vasc === '1') this.openVascularInspector(-1);
+        else if (btn.dataset.csf === '1') this.openCsfInspector(-1);
         else if (btn.dataset.id) this.selectPathway(btn.dataset.id);
       });
     });
@@ -1951,6 +2137,9 @@ class CerebraApp {
     this.csfFocus = false;
     this.csfStage = -1;
     this.scene.setCsfSpotlight?.(false);
+    this.vascularFocus = false;
+    this.vascularStage = -1;
+    this.scene.setVascularSpotlight?.(false);
     this.activePathwayId = pathwayId;
     this.liveStageIndex = 0;
     this.sound.setMood(pathwayId);
@@ -2098,6 +2287,9 @@ class CerebraApp {
     this.csfFocus = false;
     this.csfStage = -1;
     this.scene.setCsfSpotlight?.(false);
+    this.vascularFocus = false;
+    this.vascularStage = -1;
+    this.scene.setVascularSpotlight?.(false);
     this.activeEmotionId = emotionId;
     this.liveStageIndex = 0;
 
