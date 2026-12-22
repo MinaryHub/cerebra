@@ -444,6 +444,12 @@ export class CorticalSlabModel {
   private readonly boldPaths: VesselPath[] = [];
   private readonly boldSeed: Float32Array;
   private readonly boldMat: THREE.ShaderMaterial;
+  private readonly csfPaths: { curve: THREE.CatmullRomCurve3; speed: number; spread: number }[] = [];
+  private readonly csfPoints: THREE.Points;
+  private readonly csfPos: Float32Array;
+  private readonly csfAlpha: Float32Array;
+  private readonly csfSeed: Float32Array;
+  private readonly csfMat: THREE.ShaderMaterial;
   private readonly primary = new THREE.Color('#38bdf8');
   private readonly secondary = new THREE.Color('#e8c47a');
   private regionKind = 0;
@@ -645,9 +651,10 @@ export class CorticalSlabModel {
       arteryGeos.push(new THREE.TubeGeometry(pCurve, 16, 0.022, 6, false));
       this.boldPaths.push({ curve: pCurve, speed: 0.46 });
 
-      // Virchow-Robin perivascular CSF cuff at upper entry (Layer I-II)
+      // Virchow-Robin perivascular CSF cuff at upper entry (Layer I-II) + Glymphatic CSF influx stream
       const cuffCurve = new THREE.CatmullRomCurve3([p0, p1]);
       perivascGeos.push(new THREE.TubeGeometry(cuffCurve, 8, 0.046, 7, false));
+      this.csfPaths.push({ curve: cuffCurve, speed: 0.24, spread: 0.024 });
 
       // Deep Layer IV horizontal capillary plexus loops fanning laterally from each penetrating arteriole
       for (const sgn of [-1, 1]) {
@@ -805,6 +812,78 @@ export class CorticalSlabModel {
     this.boldPoints.frustumCulled = false;
     this.scene.add(this.boldPoints);
 
+    // 7. Subarachnoid & Perivascular Glymphatic CSF Flow Droplets (weaving across Arachnoid Trabeculae & diving into Virchow-Robin spaces)
+    const subArachOffsets = [-0.55, -0.18, 0.16, 0.52, -1.35];
+    for (let sIdx = 0; sIdx < subArachOffsets.length; sIdx++) {
+      const xOff = subArachOffsets[sIdx];
+      const pts: THREE.Vector3[] = [];
+      for (let k = 0; k <= 10; k++) {
+        const z = -2.45 + (k / 10) * 3.75;
+        const sulcX = -0.35 + 0.34 * Math.sin(z * 0.58 + 0.4) - 0.14 * Math.cos(z * 1.15);
+        const x = THREE.MathUtils.clamp(sulcX + xOff, -2.95, 1.48);
+        const yBot = gyrusHeight(x, z) + 0.04;
+        const yTop = 1.98 - 0.032 * (x * x * 0.42 + z * z * 0.48) - 0.14 * sulcusFactor(x, z) + 0.38;
+        const yMid = THREE.MathUtils.lerp(yBot, yTop, 0.38 + 0.22 * ((sIdx + k) % 2));
+        pts.push(new THREE.Vector3(x, yMid, z));
+      }
+      this.csfPaths.push({ curve: new THREE.CatmullRomCurve3(pts), speed: 0.16 + sIdx * 0.015, spread: 0.08 });
+    }
+
+    const csfCount = 148;
+    this.csfPos = new Float32Array(csfCount * 3);
+    this.csfAlpha = new Float32Array(csfCount);
+    this.csfSeed = new Float32Array(csfCount * 4); // [pathIdx, phase, jitterX, jitterY]
+    for (let i = 0; i < csfCount; i++) {
+      const pIdx = i % this.csfPaths.length;
+      const sp = this.csfPaths[pIdx].spread;
+      this.csfSeed[i * 4] = pIdx;
+      this.csfSeed[i * 4 + 1] = rand();
+      this.csfSeed[i * 4 + 2] = (rand() - 0.5) * sp;
+      this.csfSeed[i * 4 + 3] = (rand() - 0.5) * sp * 0.65;
+    }
+    const csfGeo = new THREE.BufferGeometry();
+    csfGeo.setAttribute('position', new THREE.BufferAttribute(this.csfPos, 3));
+    csfGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.csfAlpha, 1));
+    this.csfMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color('#22d3ee') },
+        uHighlight: { value: new THREE.Color('#cffafe') },
+        uPixelRatio: { value: 1 },
+      },
+      vertexShader: /* glsl */ `
+        attribute float aAlpha;
+        uniform float uPixelRatio;
+        varying float vAlpha;
+        void main() {
+          vAlpha = aAlpha;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(14.5 * uPixelRatio * (10.0 / max(-mv.z, 1.0)), 2.5, 24.0);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform vec3 uHighlight;
+        varying float vAlpha;
+        void main() {
+          float d = length(gl_PointCoord - 0.5);
+          float core = smoothstep(0.48, 0.04, d);
+          float hot = smoothstep(0.22, 0.0, d);
+          float a = core * vAlpha;
+          if (a < 0.005) discard;
+          vec3 col = mix(uColor, uHighlight, hot * 0.65);
+          gl_FragColor = vec4(col * a, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.csfPoints = new THREE.Points(csfGeo, this.csfMat);
+    this.csfPoints.renderOrder = 10.5;
+    this.csfPoints.frustumCulled = false;
+    this.scene.add(this.csfPoints);
+
     // 3D Pulsing Zoom-Target Portal Frame highlighting the 1 mm Cortical Micro-Column on the front cutaway wall
     this.portalRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.46, 0.022, 10, 36),
@@ -839,7 +918,7 @@ export class CorticalSlabModel {
 
     this.microSomaMat.color.copy(this.primary).lerp(new THREE.Color('#ffffff'), 0.25);
     this.microSomaMat.emissive.copy(this.primary);
-    this.microNeuriteMat.color.copy(this.primary).lerp(this.secondary, 0.35);
+    this.microNeuriteMat.color.copy(this.primary).lerp(new THREE.Color('#e8c47a'), 0.35);
     this.boldMat.uniforms.uAccent.value.copy(this.secondary);
   }
 
@@ -849,6 +928,7 @@ export class CorticalSlabModel {
     this.elapsed += dt * (0.35 + 0.65 * motionScale);
     this.wallMat.uniforms.uTime.value = this.elapsed;
     this.boldMat.uniforms.uPixelRatio.value = pixelRatio;
+    this.csfMat.uniforms.uPixelRatio.value = pixelRatio;
 
     const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 3.0);
     this.portalRing.scale.setScalar(0.94 + 0.14 * pulse);
@@ -868,6 +948,27 @@ export class CorticalSlabModel {
     }
     (this.boldPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.boldPoints.geometry.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
+
+    // Pulsatile Subarachnoid & Virchow-Robin Glymphatic CSF flow (~1.12 Hz cardiac pulse)
+    const csfTotal = this.csfAlpha.length;
+    const cardiacOmega = Math.PI * 2 * 1.12;
+    for (let i = 0; i < csfTotal; i++) {
+      const pIdx = this.csfSeed[i * 4];
+      const phase = this.csfSeed[i * 4 + 1];
+      const jx = this.csfSeed[i * 4 + 2];
+      const jy = this.csfSeed[i * 4 + 3];
+      const cp = this.csfPaths[pIdx];
+      const pulsatile = 0.022 * Math.sin(this.elapsed * cardiacOmega - phase * 4.0);
+      let u = (this.elapsed * cp.speed + phase + pulsatile) % 1;
+      if (u < 0) u += 1;
+      cp.curve.getPointAt(u, this.tmpPt);
+      this.csfPos[i * 3] = this.tmpPt.x + jx;
+      this.csfPos[i * 3 + 1] = this.tmpPt.y + jy;
+      this.csfPos[i * 3 + 2] = this.tmpPt.z + jx * 0.5;
+      this.csfAlpha[i] = Math.sin(u * Math.PI) * (0.72 + 0.24 * Math.sin(this.elapsed * cardiacOmega));
+    }
+    (this.csfPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.csfPoints.geometry.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
   }
 
   public labels(): MicroLabel[] {
@@ -881,9 +982,9 @@ export class CorticalSlabModel {
             : '피질 6층 (Layer I–VI)';
     return [
       { text: '경막 (Dura Mater)', position: new THREE.Vector3(-1.45, 2.92, -1.15) },
-      { text: '지주막 · 섬유주 (CSF 공간)', position: new THREE.Vector3(0.45, 2.38, 0.35) },
+      { text: '지주막하 CSF 흐름 · 섬유주', position: new THREE.Vector3(0.45, 2.38, 0.35) },
       { text: '연막 · 표면 동맥', position: new THREE.Vector3(1.55, 2.02, 1.45) },
-      { text: '관통 세동맥 · 혈관주위공간', position: new THREE.Vector3(0.68, 1.02, 2.65) },
+      { text: '관통 세동맥 · 글림프 혈관주위공간', position: new THREE.Vector3(0.68, 1.02, 2.65) },
       { text: layerTag, position: new THREE.Vector3(3.18, 0.52, 0.35) },
       { text: '피질하 백질 (U-섬유)', position: new THREE.Vector3(-0.35, -1.42, 2.65) },
     ];

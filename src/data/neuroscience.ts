@@ -363,6 +363,28 @@ export const BRAIN_REGIONS: BrainRegion[] = [
     cameraOffset: [2.8, -0.8, 2.8],
   },
   {
+    id: 'ventricles',
+    nameKo: '뇌실계 · 맥락얼기 (CSF)',
+    nameEn: 'Ventricular System & Choroid Plexus',
+    category: 'subcortical',
+    categoryKo: '뇌실 · 뇌척수액 순환계',
+    position: [-0.20, 0.24, -0.10],
+    mirror: true,
+    radius: 0.42,
+    color: '#22d3ee',
+    summary:
+      '측뇌실·제3뇌실·중뇌수도·제4뇌실로 이어지는 뇌 내부 유체 통로입니다. 맥락얼기에서 하루 약 500 mL의 뇌척수액(CSF)을 분비해 뇌를 부력으로 보호하고 글림프계를 통해 대사 노폐물을 정화합니다.',
+    functions: [
+      '맥락얼기(Choroid Plexus)의 능동 분비로 하루 약 500 mL 뇌척수액 생성 (상시 ~150 mL 유지)',
+      '부력 완충 작용으로 약 1,400 g의 뇌 실효 하중을 ~50 g까지 경감하여 충격 보호',
+      '마장디·루슈카공 → 지주막하강·글림프계 노폐물 세척 → 지주막 과립·상시상정맥동 재흡수',
+    ],
+    neurotransmitters: ['아쿠아포린-1/4 (AQP1 · AQP4)', '전해질 · 포도당 평형', '신경영양인자 수송'],
+    funFact:
+      '뇌척수액은 하루에 약 3.5~4번 완전히 새 액체로 교체되며, 깊은 수면(서파수면) 중에는 글림프 통로가 60% 넓어져 베타아밀로이드 같은 노폐물을 집중 세척합니다.',
+    cameraOffset: [-3.4, 0.85, 2.75],
+  },
+  {
     id: 'cerebellum',
     nameKo: '소뇌',
     nameEn: 'Cerebellum',
