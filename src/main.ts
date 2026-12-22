@@ -19,6 +19,7 @@ import {
   type SlicePreset,
   type SliceState,
 } from './engine/MriSlicePlane';
+import { CSF_STAGES } from './engine/CsfSystem';
 
 interface NtInfo {
   ko: string;
@@ -162,6 +163,7 @@ class CerebraApp {
           onLevelChange: (level, prevLevel) => this.handleLevelChange(level, prevLevel),
           onSynapseStage: (i) => this.handleSynapseStage(i),
           onRequestLevel: (level) => this.requestLevel(level),
+          onCsfStageSelect: (stageIdx) => this.openCsfInspector(stageIdx),
         });
         canvas.addEventListener('webglcontextlost', () => this.showWebGLNotice(true));
         canvas.addEventListener('webglcontextrestored', () => this.showWebGLNotice(false));
@@ -309,6 +311,14 @@ class CerebraApp {
       }
     }
 
+    const csfParam = params.get('csf');
+    if (csfParam === '0') {
+      this.setCsfFlow(false, false);
+    } else if (csfParam === 'focus') {
+      const st = Number(params.get('csfStage') ?? -1);
+      this.openCsfInspector(Number.isFinite(st) ? st : -1);
+    }
+
     const zoom = Number(params.get('zoom') ?? 0);
     if (zoom > 0) this.requestLevel(Math.min(6, zoom));
 
@@ -330,6 +340,12 @@ class CerebraApp {
     );
     if (this.viewStyle !== 'translucent') params.set('view', this.viewStyle);
     if (this.lobes) params.set('lobes', '1');
+    if (!this.csfFlow) {
+      params.set('csf', '0');
+    } else if (this.csfFocus) {
+      params.set('csf', 'focus');
+      if (this.csfStage >= 0) params.set('csfStage', String(this.csfStage));
+    }
     if (this.mode === 'emotions' && this.compareEmotionId) params.set('cmp', this.compareEmotionId);
     if (this.sliceState.enabled) {
       params.set('slice', '1');
@@ -368,7 +384,129 @@ class CerebraApp {
   }
 
   private atlasMap = false;
+  private csfFlow = true;
+  private csfFocus = false;
+  private csfStage = -1;
   private sliceState: SliceState = { ...DEFAULT_SLICE_STATE };
+
+  private setCsfFlow(on: boolean, syncUrl = true): void {
+    this.csfFlow = on;
+    const btn = document.getElementById('btn-csf');
+    if (btn) {
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+    this.scene.setCsfFlow?.(on);
+    if (!on && this.csfFocus) {
+      this.csfFocus = false;
+      this.csfStage = -1;
+      this.scene.setCsfSpotlight?.(false);
+      // Restore the current mode's regular inspector
+      if (this.mode === 'anatomy') this.selectRegion(this.activeRegionId);
+      else if (this.mode === 'pathways') this.selectPathway(this.activePathwayId);
+      else this.selectEmotion(this.activeEmotionId);
+      return;
+    }
+    if (syncUrl) this.syncHash();
+  }
+
+  private openCsfInspector(stageIndex = -1): void {
+    this.stopTour();
+    if (!this.csfFlow) this.setCsfFlow(true, false);
+    this.csfFocus = true;
+    this.csfStage = stageIndex >= 0 && stageIndex < CSF_STAGES.length ? stageIndex : -1;
+
+    this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
+      const isCsfCard = btn.dataset.csf === '1';
+      btn.classList.toggle('active', isCsfCard);
+      btn.setAttribute('aria-current', String(isCsfCard));
+    });
+
+    this.eeg.detach();
+    this.bindTimeline(0);
+    this.scene.setCsfSpotlight?.(true, this.csfStage);
+
+    if (this.csfStage >= 0) {
+      const st = CSF_STAGES[this.csfStage];
+      this.scene.flyTo(st.cameraPos, st.cameraTarget);
+    } else if (!this.sliceState.enabled) {
+      this.scene.flyTo([3.85, 0.82, 2.85], [0.0, -0.14, -0.10]);
+    }
+
+    this.inspectorContent.innerHTML = `
+      <div class="insp-kicker-row">
+        <span class="insp-kicker" style="color:#22d3ee">CSF &amp; GLYMPHATIC CIRCULATION</span>
+        <span class="insp-metric">일 ~500 mL 생성</span>
+      </div>
+      <div class="insp-title">뇌척수액(CSF) 순환 · 글림프 정화계</div>
+      <div class="insp-latin">Ventricular System, Subarachnoid Pulsatile Flow &amp; Glymphatic Clearance</div>
+      <p class="insp-desc">투명한 <strong>뇌척수액(Cerebrospinal Fluid)</strong>은 측뇌실·제3·제4뇌실의 <strong>맥락얼기</strong>에서 분비되어 4대 뇌실을 거친 뒤 지주막하강으로 나와 뇌와 척수를 감싸 흐르고, 정수리의 <strong>지주막 과립 → 상시상정맥동</strong>을 통해 정맥혈로 재흡수됩니다. 심장 박동(~1.1 Hz)과 호흡에 연동된 박동류를 이루며 충격 완충과 대사 노폐물 세척을 담당합니다.</p>
+
+      <div class="micro-card">
+        <div><span>일일 생성 · 보유량</span><strong>~500 mL/일 · 상시 ~150 mL (일 3.5회 교체)</strong></div>
+        <div><span>부력 충격 보호</span><strong>실제 무게 ~1,400 g → 실효 하중 ~50 g</strong></div>
+        <div><span>박동 추진 동력</span><strong>심장 수축기 뇌동맥 맥파 + 호흡 정맥압</strong></div>
+      </div>
+
+      <div class="insp-section">
+        <div class="csf-overview-bar">
+          <div class="insp-section-title" style="margin-bottom:0"><span>6단계 순환 경로 (클릭하여 구간 포커스)</span></div>
+          <button type="button" class="csf-reset-stage ${this.csfStage < 0 ? 'is-active' : ''}" id="btn-csf-all-stages">전체 순환</button>
+        </div>
+        <div class="stage-list">
+          ${CSF_STAGES.map(
+            (s) => `
+            <button type="button" class="stage-item csf-stage-item ${this.csfStage === s.index ? 'is-live' : ''}" data-csf-stage="${s.index}"${this.csfStage === s.index ? ' aria-current="step"' : ''}>
+              <span class="stage-head">
+                <span class="stage-label">${s.titleKo}</span>
+                <span class="stage-time" style="color:#67e8f9">${s.badge}</span>
+              </span>
+              <span class="stage-detail">${s.detailKo}</span>
+            </button>`
+          ).join('')}
+        </div>
+      </div>
+
+      <div class="insp-section">
+        <div class="insp-section-title"><span>수면과 글림프 시스템 (Glymphatic · AQP4)</span></div>
+        <div class="fact-note">깊은 비렘(NREM) 서파수면에 들어가면 뇌 세포 사이 간질 공간이 약 <strong>60% 확장</strong>됩니다. 이때 지주막하강의 뇌척수액이 관통동맥 주변 <strong>혈관주위공간(Virchow–Robin space)</strong>을 따라 뇌 조직 깊숙이 밀려 들어가 성상교세포 발끝의 <strong>아쿠아포린-4(AQP4)</strong> 수분 통로를 통해 깨어 있는 동안 쌓인 <strong>베타아밀로이드(Aβ)·타우 단백질</strong> 노폐물을 씻어냅니다.</div>
+        <button type="button" class="csf-action-btn" id="btn-csf-sagittal-mri">정중 시상면(Sagittal T2) MRI 단면과 함께 보기</button>
+        <button type="button" class="csf-action-btn" id="btn-csf-zoom-slab">1 cm 뇌막 · 지주막하 CSF 공간으로 확대 →</button>
+      </div>
+    `;
+
+    this.setSheetSummary('뇌척수액(CSF) 순환', CSF_STAGES.map((s) => s.titleKo), '뇌실 · 지주막하 · 글림프계');
+    this.syncHash();
+
+    this.inspectorContent.querySelector<HTMLButtonElement>('#btn-csf-all-stages')?.addEventListener('click', () => {
+      this.openCsfInspector(-1);
+    });
+    this.inspectorContent.querySelectorAll<HTMLButtonElement>('.csf-stage-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.csfStage);
+        this.openCsfInspector(this.csfStage === idx ? -1 : idx);
+      });
+    });
+    this.inspectorContent.querySelector<HTMLButtonElement>('#btn-csf-sagittal-mri')?.addEventListener('click', () => {
+      this.sliceState.enabled = true;
+      this.sliceState.preset = 'sagittal';
+      this.sliceState.position = 0.0;
+      this.sliceState.contrast = 't2';
+      this.sliceState.flipped = false;
+      if (this.autoRotate) {
+        this.autoRotate = false;
+        const rotateBtn = document.getElementById('btn-autorotate');
+        rotateBtn?.classList.remove('active');
+        rotateBtn?.setAttribute('aria-pressed', 'false');
+        this.scene.setAutoRotate(false);
+      }
+      this.applySliceUI(true);
+      this.flyToSliceOverview();
+    });
+    this.inspectorContent.querySelector<HTMLButtonElement>('#btn-csf-zoom-slab')?.addEventListener('click', () => {
+      this.requestLevel(1);
+    });
+  }
 
   private setLobes(on: boolean): void {
     this.lobes = on;
@@ -622,6 +760,7 @@ class CerebraApp {
           a: 'btn-autorotate',
           r: 'btn-reset-cam',
           o: 'btn-lobes',
+          c: 'btn-csf',
           x: 'btn-slice',
           m: 'btn-sound',
           t: 'btn-tour',
@@ -653,6 +792,18 @@ class CerebraApp {
     // Cortical territory shape outlines toggle
     document.getElementById('btn-atlas')?.addEventListener('click', () => {
       this.setAtlasMap(!this.atlasMap);
+    });
+
+    // 3D Cerebrospinal Fluid (CSF) circulation toggle
+    document.getElementById('btn-csf')?.addEventListener('click', () => {
+      const next = !this.csfFlow;
+      this.setCsfFlow(next);
+      if (next) {
+        this.openCsfInspector(-1);
+        this.showToast('뇌척수액(CSF) 순환 흐름 표시');
+      } else {
+        this.showToast('뇌척수액(CSF) 흐름 숨김');
+      }
     });
 
     // 7T MRI Cross-Section controls
@@ -860,6 +1011,7 @@ class CerebraApp {
   }
 
   private handleLiveStageUpdate(stageIdx: number): void {
+    if (this.csfFocus) return;
     // Tour: one full cascade per scene. A wrap from the last stage back to 0 while playing = done.
     if (this.tourIndex >= 0 && this.playing && stageIdx === 0 && this.stageCount > 1 && this.liveStageIndex === this.stageCount - 1) {
       this.advanceTour(1);
@@ -1241,7 +1393,8 @@ class CerebraApp {
         <div class="insp-section">
           <div class="insp-section-title"><span>해부 구조 가이드</span></div>
           <ul class="micro-legend">
-            <li><span class="pin-dot" style="background:#e6dccf"></span>경막 · 지주막 섬유주 — 뇌를 감싸는 3중 보호막과 CSF 완충 공간</li>
+            <li><span class="pin-dot" style="background:#e6dccf"></span>경막 · 지주막 섬유주 — 뇌를 감싸는 3중 보호막과 지주막하 완충 공간</li>
+            <li><span class="pin-dot" style="background:#22d3ee"></span>지주막하 CSF 박동류 · 글림프 유입 — 섬유주 사이 순환 및 혈관주위공간 세척</li>
             <li><span class="pin-dot" style="background:#d93842"></span>연막 동맥 · 관통 세동맥 — 혈관주위공간을 따라 피질로 혈류 공급</li>
             <li><span class="pin-dot" style="background:#d4988a"></span>대뇌 피질 6층 (Layer I–VI) — 세포 밀도와 크기가 층별로 분화</li>
             <li><span class="pin-dot" style="background:#f3e6da"></span>피질하 백질 (U-섬유) — 이웃 이랑을 연결하는 유수 축삭 다발</li>
@@ -1625,6 +1778,9 @@ class CerebraApp {
   private selectRegion(regionId: string): void {
     const reg = REGION_MAP.get(regionId);
     if (!reg) return;
+    this.csfFocus = false;
+    this.csfStage = -1;
+    this.scene.setCsfSpotlight?.(false);
     this.activeRegionId = regionId;
 
     this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
@@ -1670,6 +1826,11 @@ class CerebraApp {
       <div class="insp-section">
         <div class="insp-section-title"><span>뇌과학 인사이트</span></div>
         <div class="fact-note">${reg.funFact}</div>
+        ${
+          regionId === 'ventricles'
+            ? `<button type="button" class="csf-action-btn" id="btn-open-csf-guide">뇌척수액(CSF) 6단계 순환 · 글림프계 상세 탐색 →</button>`
+            : ''
+        }
       </div>
 
       ${
@@ -1708,6 +1869,10 @@ class CerebraApp {
     this.syncHash();
     this.refreshMicro();
 
+    this.inspectorContent.querySelector<HTMLButtonElement>('#btn-open-csf-guide')?.addEventListener('click', () => {
+      this.openCsfInspector(-1);
+    });
+
     this.inspectorContent.querySelectorAll<HTMLButtonElement>('.jump-pathway').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (btn.dataset.id) {
@@ -1736,15 +1901,28 @@ class CerebraApp {
       { key: 'cognition', label: '기억 · 판단 회로 (Cognition)' },
     ];
 
-    this.leftList.innerHTML = groups
-      .map((g) => {
-        const items = NEURAL_PATHWAYS.filter((p) => p.category === g.key);
-        return `
+    const csfHtml = `
+      <div class="group-heading">뇌실 · 항상성 순환 (CSF &amp; Homeostasis)</div>
+      <button type="button" class="selector-item ${this.csfFocus ? 'active' : ''}" data-csf="1" aria-current="${this.csfFocus}">
+        <span class="item-swatch" style="background:#22d3ee"></span>
+        <div class="item-meta">
+          <div class="item-name">뇌척수액(CSF) · 글림프 순환</div>
+          <div class="item-sub">맥락얼기 생성 → 4대 뇌실 → 지주막하강 → 정맥동 흡수</div>
+          <div class="item-badge">일 ~500 mL 생성 · 6단계 박동 순환</div>
+        </div>
+      </button>
+    `;
+
+    this.leftList.innerHTML =
+      groups
+        .map((g) => {
+          const items = NEURAL_PATHWAYS.filter((p) => p.category === g.key);
+          return `
           <div class="group-heading">${g.label}</div>
           ${items
             .map(
               (p) => `
-            <button type="button" class="selector-item ${p.id === this.activePathwayId ? 'active' : ''}" data-id="${p.id}" aria-current="${p.id === this.activePathwayId}">
+            <button type="button" class="selector-item ${!this.csfFocus && p.id === this.activePathwayId ? 'active' : ''}" data-id="${p.id}" aria-current="${!this.csfFocus && p.id === this.activePathwayId}">
               <span class="item-swatch" style="background:${p.color}"></span>
               <div class="item-meta">
                 <div class="item-name">${p.nameKo}</div>
@@ -1756,12 +1934,13 @@ class CerebraApp {
             )
             .join('')}
         `;
-      })
-      .join('');
+        })
+        .join('') + csfHtml;
 
     this.leftList.querySelectorAll<HTMLButtonElement>('.selector-item').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (btn.dataset.id) this.selectPathway(btn.dataset.id);
+        if (btn.dataset.csf === '1') this.openCsfInspector(-1);
+        else if (btn.dataset.id) this.selectPathway(btn.dataset.id);
       });
     });
   }
@@ -1769,6 +1948,9 @@ class CerebraApp {
   private selectPathway(pathwayId: string): void {
     const pathway = NEURAL_PATHWAYS.find((p) => p.id === pathwayId);
     if (!pathway) return;
+    this.csfFocus = false;
+    this.csfStage = -1;
+    this.scene.setCsfSpotlight?.(false);
     this.activePathwayId = pathwayId;
     this.liveStageIndex = 0;
     this.sound.setMood(pathwayId);
@@ -1913,6 +2095,9 @@ class CerebraApp {
   private selectEmotion(emotionId: string): void {
     const emotion = EMOTION_PROFILES.find((e) => e.id === emotionId);
     if (!emotion) return;
+    this.csfFocus = false;
+    this.csfStage = -1;
+    this.scene.setCsfSpotlight?.(false);
     this.activeEmotionId = emotionId;
     this.liveStageIndex = 0;
 

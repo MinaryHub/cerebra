@@ -34,6 +34,7 @@ import {
   computeSliceOffsetLocal,
   type SliceState,
 } from './MriSlicePlane';
+import { CsfSystem, CSF_PIN_LABELS } from './CsfSystem';
 import { BRAIN_REGIONS, REGION_MAP, type PathwayTract, type Vec3Tuple } from '../data/neuroscience';
 
 export type ViewStyle = 'translucent' | 'split' | 'connectome' | 'cortex';
@@ -48,6 +49,10 @@ export interface SceneController {
   snapToGoal(): void;
   setShowLabels(show: boolean): void;
   setAtlasOverview?(on: boolean): void;
+  /** Toggle 3D Cerebrospinal Fluid (CSF) ventricular & subarachnoid circulation flow. */
+  setCsfFlow?(on: boolean): void;
+  /** Spotlight CSF circulation (and optionally highlight one of its 6 physiological stages). */
+  setCsfSpotlight?(on: boolean, activeStage?: number): void;
   /** Toggle and configure the interactive 3D MRI cross-section plane. */
   setSliceState?(state: SliceState): void;
   /** Smoothly fly the camera straight onto the active MRI cross-section plane. */
@@ -125,6 +130,8 @@ export interface SceneCallbacks {
   onSynapseStage?: (index: number) => void;
   /** The user asked (mouse wheel past the zoom limit or 3D portal click) to move to another level. */
   onRequestLevel?: (level: number) => void;
+  /** The user clicked a 3D CSF circulation pin label on the brain. */
+  onCsfStageSelect?: (stageIndex: number) => void;
 }
 
 export class BrainScene implements SceneController {
@@ -168,6 +175,12 @@ export class BrainScene implements SceneController {
   private readonly mriSlice = new MriSlicePlane();
   private readonly clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
   private sliceState: SliceState = { ...DEFAULT_SLICE_STATE };
+  /** 3D Cerebrospinal Fluid (CSF) ventricular, choroid plexus, subarachnoid & sagittal sinus flow system. */
+  private readonly csf = new CsfSystem();
+  private csfEnabled = true;
+  private csfSpotlight = false;
+  private csfActiveStage = -1;
+  private readonly csfLabelEls = new Map<string, HTMLButtonElement>();
   private eyeOpacityGoal = 0.92;
   private showAtlasMap = false;
   private lastHemisphereOrderRightFront = true;
@@ -611,6 +624,7 @@ export class BrainScene implements SceneController {
       this.vasculature.baseGroup,
       this.cranialNerves.root,
       subData.root,
+      this.csf.root,
       this.pathways.root,
       this.cerebellum,
       this.brainstem,
@@ -728,6 +742,21 @@ export class BrainScene implements SceneController {
       this.labelElements.set(region.id, btn);
     }
 
+    for (const pin of CSF_PIN_LABELS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pin-label csf-label';
+      btn.tabIndex = -1;
+      btn.dataset.csfId = pin.id;
+      btn.innerHTML = `<span class="csf-drop" aria-hidden="true"></span><span class="pin-text">${pin.text}</span>`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.callbacks.onCsfStageSelect?.(pin.stageIndex);
+      });
+      this.labelsLayer.appendChild(btn);
+      this.csfLabelEls.set(pin.id, btn);
+    }
+
     const portalBtn = document.createElement('button');
     portalBtn.type = 'button';
     portalBtn.className = 'zoom-portal-pin';
@@ -748,6 +777,9 @@ export class BrainScene implements SceneController {
   private measureLabels(): void {
     for (const [id, el] of this.labelElements) {
       this.labelSizes.set(id, { w: el.offsetWidth || 90, h: el.offsetHeight || 24 });
+    }
+    for (const [id, el] of this.csfLabelEls) {
+      this.labelSizes.set(id, { w: el.offsetWidth || 120, h: el.offsetHeight || 24 });
     }
   }
 
@@ -856,6 +888,9 @@ export class BrainScene implements SceneController {
     ];
     for (const meshes of this.subcorticalRegionMeshes.values()) {
       targets.push(...meshes);
+    }
+    if (this.csfEnabled) {
+      targets.push(this.csf.ventriclesMesh);
     }
     // Use ultra-light 64x48 hemisphere proxies instead of raycasting 16 high-res cortical patch meshes!
     // Only test currently visible patches when atlas/region overlays are active.
@@ -1043,6 +1078,29 @@ export class BrainScene implements SceneController {
     this.showAtlasMap = on;
   }
 
+  public setCsfFlow(on: boolean): void {
+    this.csfEnabled = on;
+    this.csf.setEnabled(on);
+    if (!on) {
+      this.csfLabelEls.forEach((el) => el.classList.remove('visible'));
+    }
+  }
+
+  public setCsfSpotlight(on: boolean, activeStage = -1): void {
+    const wasOn = this.csfSpotlight;
+    this.csfSpotlight = on;
+    this.csfActiveStage = activeStage;
+    if (on) {
+      if (!this.csfEnabled) this.setCsfFlow(true);
+      this.targetCoreColor.set('#22d3ee');
+      this.pathways.setConnectomeIntensity(0.28);
+      this.csf.setSpotlight(true, activeStage);
+    } else {
+      this.csf.setSpotlight(this.selectedRegionId === 'ventricles', -1);
+      if (wasOn) this.applyViewStyle(this.viewStyle);
+    }
+  }
+
   /** Applies or removes the shared hardware clipping plane across every 3D brain mesh. */
   private applySliceClipping(): void {
     const enabled = this.sliceState.enabled;
@@ -1062,6 +1120,7 @@ export class BrainScene implements SceneController {
     });
 
     this.rimMat.uniforms.uClipEnabled.value = enabled ? 1.0 : 0.0;
+    this.csf.setClipping(enabled, this.clipPlane);
   }
 
   /** Syncs the MRI cross-section cap and hardware clipping plane with brainRoot world matrix. */
@@ -1074,6 +1133,7 @@ export class BrainScene implements SceneController {
         this.clipPlane.normal.z,
         this.clipPlane.constant
       );
+      this.csf.setClipping(true, this.clipPlane);
     }
   }
 
@@ -1114,6 +1174,7 @@ export class BrainScene implements SceneController {
     this.targetCoreColor = new THREE.Color(config.color);
     this.lastReportedStage = -1;
 
+    this.csf.setSpotlight(this.csfSpotlight, this.csfActiveStage);
     this.pathways.setActiveCircuit(config);
     if (this.sliceState.enabled) this.applySliceClipping();
 
@@ -1131,6 +1192,10 @@ export class BrainScene implements SceneController {
     this.activeRegionIds = new Set([regionId]);
     this.targetCoreColor = new THREE.Color(reg.color);
     this.pathways.setSelectedRegionOnly(regionId);
+    if (regionId === 'ventricles' && !this.csfEnabled) {
+      this.setCsfFlow(true);
+    }
+    this.csf.setSpotlight(this.csfSpotlight || regionId === 'ventricles', this.csfSpotlight ? this.csfActiveStage : -1);
     if (this.sliceState.enabled) this.applySliceClipping();
 
     this.flyTo(reg.cameraOffset, [
@@ -1396,6 +1461,7 @@ export class BrainScene implements SceneController {
       this.bloomPass.strength =
         level === 1 ? 0.24 : level === 2 ? 0.44 : level === 3 ? 0.32 : level === 4 ? 0.40 : level === 5 ? 0.30 : 0.28;
       this.labelElements.forEach((el) => el.classList.remove('visible'));
+      this.csfLabelEls.forEach((el) => el.classList.remove('visible'));
       this.brainPortalEl?.classList.remove('visible');
       this.labelsLayer.classList.add('micro');
       this.microLabelData = this.labelsForLevel(level, micro);
@@ -1738,12 +1804,13 @@ export class BrainScene implements SceneController {
       const isSelected = this.selectedRegionId === region.id;
       const isHovered = this.hoveredRegionId === region.id;
 
-      const shouldShow =
-        isSelected ||
-        isHovered ||
-        isActive ||
-        (this.activeRegionIds.size === 0 &&
-          ['pfc', 'v1', 's1', 'hippocampus', 'amygdala', 'cerebellum'].includes(region.id));
+      const shouldShow = this.csfSpotlight
+        ? isHovered
+        : isSelected ||
+          isHovered ||
+          isActive ||
+          (this.activeRegionIds.size === 0 &&
+            ['pfc', 'v1', 's1', 'hippocampus', 'amygdala', 'cerebellum'].includes(region.id));
 
       el.classList.toggle('is-selected', isSelected);
       el.classList.toggle('is-active', isActive && !isSelected);
@@ -1780,6 +1847,41 @@ export class BrainScene implements SceneController {
       }
 
       candidates.push({ el, regionId: region.id, x, y, priority: this.labelPriority(region.id) });
+    }
+
+    // 3D CSF Circulation Station Pins (all 7 in CSF spotlight/ventricles focus, 3 key landmarks in ambient CSF mode)
+    const fullCsfPins = this.csfSpotlight || this.selectedRegionId === 'ventricles';
+    for (const pin of CSF_PIN_LABELS) {
+      const el = this.csfLabelEls.get(pin.id);
+      if (!el) continue;
+      const skipDupLat = this.selectedRegionId === 'ventricles' && pin.id === 'csf-lat';
+      const showPin = this.csfEnabled && !skipDupLat && (fullCsfPins || pin.ambientVisible);
+      const isStageActive = this.csfSpotlight && this.csfActiveStage === pin.stageIndex;
+      el.classList.toggle('is-selected', isStageActive);
+      el.classList.toggle('is-live', this.csfSpotlight && this.csfActiveStage < 0);
+
+      if (!showPin) {
+        if (el.classList.contains('visible')) el.classList.remove('visible');
+        continue;
+      }
+
+      proj.set(pin.position[0], pin.position[1], pin.position[2]);
+      proj.applyMatrix4(this.brainRoot.matrixWorld);
+      toPoint.copy(proj).sub(this.camera.position);
+      if (toPoint.dot(camDir) < 0) {
+        if (el.classList.contains('visible')) el.classList.remove('visible');
+        continue;
+      }
+      proj.project(this.camera);
+      const x = (proj.x * 0.5 + 0.5) * width;
+      const y = (-proj.y * 0.5 + 0.5) * height;
+      if (x < minX || x > maxX || y < minY || y > maxY) {
+        if (el.classList.contains('visible')) el.classList.remove('visible');
+        continue;
+      }
+
+      const prio = isStageActive ? 0 : fullCsfPins ? 1.5 : 3.6;
+      candidates.push({ el, regionId: pin.id, x, y, priority: prio });
     }
 
     candidates.sort((a, b) => a.priority - b.priority);
@@ -1829,23 +1931,20 @@ export class BrainScene implements SceneController {
       if (!c.el.classList.contains('visible')) c.el.classList.add('visible');
     }
 
-    // Show clickable 3D zoom-target portal pin right below the focused brain region at Level 0
+    // Show clickable 3D zoom-target portal pin right below the focused brain region (or subarachnoid CSF space) at Level 0
     if (this.brainPortalEl) {
-      const focusId = this.selectedRegionId ?? this.liveStageRegion;
-      const focusReg = focusId ? REGION_MAP.get(focusId) : undefined;
-      if (this.showLabels && !this.sliceState.enabled && focusReg && focusId !== 'eye') {
-        const splitShift = focusReg.category === 'cortex' && focusReg.position[0] > 0.05 ? this.rightHemi.position.x : 0;
-        proj.set(focusReg.position[0] + splitShift, focusReg.position[1], focusReg.position[2]);
+      if (this.showLabels && !this.sliceState.enabled && this.csfSpotlight) {
+        proj.set(0.0, 1.24, 0.42);
         proj.applyMatrix4(this.brainRoot.matrixWorld);
         toPoint.copy(proj).sub(this.camera.position);
         proj.project(this.camera);
         const px = (proj.x * 0.5 + 0.5) * width;
-        const py = (-proj.y * 0.5 + 0.5) * height + 18;
+        const py = (-proj.y * 0.5 + 0.5) * height + 16;
         const inView = toPoint.dot(camDir) > 0 && px >= minX && px <= maxX && py >= minY && py <= maxY;
         if (inView) {
-          if (this.brainPortalLastRegion !== focusReg.id) {
-            this.brainPortalLastRegion = focusReg.id;
-            this.brainPortalEl.innerHTML = `<span class="portal-reticle" aria-hidden="true">⊕</span><span>${focusReg.nameKo} 이랑 단면 확대 (1 cm)</span>`;
+          if (this.brainPortalLastRegion !== '__csf__') {
+            this.brainPortalLastRegion = '__csf__';
+            this.brainPortalEl.innerHTML = `<span class="portal-reticle" aria-hidden="true">⊕</span><span>지주막하 CSF · 3중 뇌막 단면 확대 (1 cm)</span>`;
           }
           this.brainPortalEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, 0)`;
           this.brainPortalEl.classList.add('visible');
@@ -1853,7 +1952,30 @@ export class BrainScene implements SceneController {
           this.brainPortalEl.classList.remove('visible');
         }
       } else {
-        this.brainPortalEl.classList.remove('visible');
+        const focusId = this.selectedRegionId ?? this.liveStageRegion;
+        const focusReg = focusId ? REGION_MAP.get(focusId) : undefined;
+        if (this.showLabels && !this.sliceState.enabled && focusReg && focusId !== 'eye') {
+          const splitShift = focusReg.category === 'cortex' && focusReg.position[0] > 0.05 ? this.rightHemi.position.x : 0;
+          proj.set(focusReg.position[0] + splitShift, focusReg.position[1], focusReg.position[2]);
+          proj.applyMatrix4(this.brainRoot.matrixWorld);
+          toPoint.copy(proj).sub(this.camera.position);
+          proj.project(this.camera);
+          const px = (proj.x * 0.5 + 0.5) * width;
+          const py = (-proj.y * 0.5 + 0.5) * height + 18;
+          const inView = toPoint.dot(camDir) > 0 && px >= minX && px <= maxX && py >= minY && py <= maxY;
+          if (inView) {
+            if (this.brainPortalLastRegion !== focusReg.id) {
+              this.brainPortalLastRegion = focusReg.id;
+              this.brainPortalEl.innerHTML = `<span class="portal-reticle" aria-hidden="true">⊕</span><span>${focusReg.nameKo} 이랑 단면 확대 (1 cm)</span>`;
+            }
+            this.brainPortalEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, 0)`;
+            this.brainPortalEl.classList.add('visible');
+          } else {
+            this.brainPortalEl.classList.remove('visible');
+          }
+        } else {
+          this.brainPortalEl.classList.remove('visible');
+        }
       }
     }
   }
@@ -1886,6 +2008,7 @@ export class BrainScene implements SceneController {
     this.rightHemiRim.position.x = splitOffset;
     this.rightCorticalGroup.position.x = splitOffset;
     this.pathways.setSplitOffset(splitOffset);
+    this.csf.setSplitOffset(splitOffset, splitRot);
     this.rightHemi.rotation.y = splitRot;
     this.rightHemiRim.rotation.y = splitRot;
     this.rightCorticalGroup.rotation.y = splitRot;
@@ -1955,6 +2078,9 @@ export class BrainScene implements SceneController {
       this.callbacks.onStageChange(cascade.stageIndex);
     }
     this.callbacks.onTimeline?.(cascade);
+
+    // Update 3D Cerebrospinal Fluid (CSF) ventricular & subarachnoid pulsatile hydrodynamics
+    this.csf.update(dt, elapsed, this.speedMultiplier, this.playing, this.pixelRatio, this.reducedMotion);
 
     this.updateSubcorticalEmissive(elapsed);
     this.updateCorticalHighlights(elapsed);
@@ -2031,6 +2157,7 @@ export class BrainScene implements SceneController {
     this.timer.dispose();
     this.cosmos.dispose();
     this.mriSlice.dispose();
+    this.csf.dispose();
     this.envMap?.dispose();
     this.renderer.dispose();
   }

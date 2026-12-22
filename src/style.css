@@ -2355,3 +2355,93 @@ body.slice-active .interaction-hint {
   }
 }
 
+/* =========================================================
+   3D Cerebrospinal Fluid (CSF) Circulation & Glymphatic UI
+   ========================================================= */
+#btn-csf.active {
+  color: #cffafe;
+  background: rgba(34, 211, 238, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(103, 232, 249, 0.42);
+}
+
+body.micro #btn-csf {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+body.no-webgl #btn-csf {
+  display: none !important;
+}
+
+.pin-label.csf-label {
+  border-color: rgba(34, 211, 238, 0.42);
+  background: rgba(7, 22, 34, 0.84);
+  color: #cffafe;
+}
+
+.pin-label.csf-label:hover,
+.pin-label.csf-label.is-selected {
+  border-color: #67e8f9;
+  background: rgba(10, 34, 52, 0.95);
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(103, 232, 249, 0.28), 0 6px 18px rgba(0, 0, 0, 0.55);
+}
+
+.csf-drop {
+  width: 7px;
+  height: 7px;
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  background: #22d3ee;
+  box-shadow: 0 0 8px rgba(34, 211, 238, 0.85);
+  flex-shrink: 0;
+}
+
+.csf-overview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.csf-reset-stage {
+  border: 1px solid rgba(103, 232, 249, 0.38);
+  border-radius: 8px;
+  padding: 4px 10px;
+  background: rgba(34, 211, 238, 0.12);
+  color: #bae6fd;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.csf-reset-stage:hover,
+.csf-reset-stage.is-active {
+  background: rgba(34, 211, 238, 0.24);
+  color: #ffffff;
+}
+
+.csf-action-btn {
+  width: 100%;
+  margin-top: 10px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(34, 211, 238, 0.42);
+  background: linear-gradient(135deg, rgba(12, 42, 62, 0.72), rgba(14, 28, 48, 0.78));
+  color: #cffafe;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+.csf-action-btn:hover {
+  border-color: #67e8f9;
+  background: linear-gradient(135deg, rgba(16, 58, 84, 0.9), rgba(18, 36, 62, 0.92));
+  color: #ffffff;
+}
+
