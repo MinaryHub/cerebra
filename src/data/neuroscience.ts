@@ -382,7 +382,29 @@ export const BRAIN_REGIONS: BrainRegion[] = [
     neurotransmitters: ['아쿠아포린-1/4 (AQP1 · AQP4)', '전해질 · 포도당 평형', '신경영양인자 수송'],
     funFact:
       '뇌척수액은 하루에 약 3.5~4번 완전히 새 액체로 교체되며, 깊은 수면(서파수면) 중에는 글림프 통로가 60% 넓어져 베타아밀로이드 같은 노폐물을 집중 세척합니다.',
-    cameraOffset: [-3.4, 0.85, 2.75],
+    cameraOffset: [3.4, 0.85, 2.75],
+  },
+  {
+    id: 'cerebrovascular',
+    nameKo: '뇌혈관계 · 윌리스 동맥륜',
+    nameEn: 'Cerebrovascular System, Circle of Willis & Venous Sinuses',
+    category: 'subcortical',
+    categoryKo: '뇌동맥 · 정맥동 순환계',
+    position: [0.24, -0.60, 0.42],
+    mirror: true,
+    radius: 0.48,
+    color: '#ef4444',
+    summary:
+      '내경동맥·척추기저동맥이 뇌 바닥에서 윌리스 동맥륜을 이루어 전·중·후대뇌동맥(ACA·MCA·PCA)과 소뇌동맥으로 산소혈을 공급하고, 표재·심부 대뇌정맥(갈렌)과 경막 정맥동을 통해 내경정맥으로 배출하는 총연장 ~640 km의 생명 혈관망입니다.',
+    functions: [
+      '분당 약 750 mL(심박출량 15%) 혈류 공급 — 체중 2%인 뇌가 전신 산소 20%·포도당 25% 소비',
+      '윌리스 동맥륜(Circle of Willis)을 통한 좌·우 및 전·후방 측부순환(Collateral) 안전망',
+      '신경혈관 결합(BOLD)을 통한 활성 영역 즉각 관류 증가 및 경막 정맥동→내경정맥 정맥혈 배출',
+    ],
+    neurotransmitters: ['산화질소 (NO · 혈관확장)', '프로스타글란딘 · 아데노신 (NVC)', '혈액뇌장벽 치밀이음부 (Claudin-5)'],
+    funFact:
+      '뇌는 단 15초만 혈류가 멈춰도 의식을 잃고 4~5분이면 비가역적 손상이 시작되지만, 혈압이 60~150 mmHg 사이에서 흔들려도 뇌혈관 스스로 지름을 조절해 일정한 혈류를 지켜냅니다.',
+    cameraOffset: [3.6, 0.55, 2.75],
   },
   {
     id: 'cerebellum',
